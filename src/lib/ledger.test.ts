@@ -1,0 +1,559 @@
+import { describe, expect, it } from 'vitest';
+import {
+  aggregate, allocateSetPrice, buildSaleLine, canAddToCart,
+  orderUsersSelfFirst, remainingStock, settlementProgress, userItemSales,
+} from './ledger';
+import { Item, LedgerEntry, normalizeItem } from './types';
+
+const users = ['まもうな', 'Azusa'];
+
+function entry(partial: Partial<LedgerEntry> & { id: string; type: LedgerEntry['type'] }): LedgerEntry {
+  return { createdAt: 0, actor: 'まもうな', ...partial };
+}
+
+describe('aggregate', () => {
+  it('準備金・売上・出金・調整から配分額とレジ金を導出する', () => {
+    const entries: LedgerEntry[] = [
+      entry({
+        id: '1', type: 'reserve', target: 'まもうな',
+        counts: { '1000': 5, '100': 10 },
+      }),
+      entry({
+        id: '2', type: 'sale', actor: 'Azusa',
+        items: [
+          { itemId: 'a', name: '新刊', price: 1000, qty: 2, recipient: 'まもうな' },
+          { itemId: 'b', name: '既刊', price: 500, qty: 1, recipient: 'Azusa' },
+        ],
+        total: 2500, received: { '5000': 1 }, change: { '1000': 2, '500': 1 },
+      }),
+      entry({
+        id: '3', type: 'withdraw', target: 'まもうな', counts: { '1000': 3 },
+      }),
+      entry({
+        id: '4', type: 'adjust', target: 'Azusa',
+        deltaCounts: { '100': -2 }, amount: -200, note: '経費',
+      }),
+    ];
+    const agg = aggregate(entries, users);
+    // レジ: 準備金6000 + 受取5000 - お釣り2500 - 出金3000 - 調整200 = 5300
+    expect(agg.drawerTotal).toBe(5300);
+    expect(agg.drawer['1000']).toBe(5 - 2 - 3);
+    expect(agg.drawer['5000']).toBe(1);
+    expect(agg.drawer['500']).toBe(-1);
+    expect(agg.drawer['100']).toBe(10 - 2);
+
+    const mamouna = agg.users['まもうな'];
+    expect(mamouna.reserve).toBe(6000);
+    expect(mamouna.sales).toBe(2000);
+    expect(mamouna.withdrawn).toBe(3000);
+    expect(mamouna.allocation).toBe(5000);
+    expect(mamouna.withdrawable).toBe(5000);
+
+    const azusa = agg.users['Azusa'];
+    expect(azusa.sales).toBe(500);
+    expect(azusa.adjust).toBe(-200);
+    expect(azusa.allocation).toBe(300);
+
+    // 配分額合計 = レジ金合計（不変条件）
+    expect(mamouna.allocation + azusa.allocation).toBe(agg.drawerTotal);
+    expect(agg.totalSales).toBe(2500);
+    expect(agg.saleCount).toBe(1);
+  });
+
+  it('取消されたエントリは集計から除外される', () => {
+    const entries: LedgerEntry[] = [
+      entry({
+        id: '1', type: 'sale',
+        items: [{ itemId: 'a', name: '新刊', price: 1000, qty: 1, recipient: 'まもうな' }],
+        total: 1000, received: { '1000': 1 }, change: {},
+      }),
+      entry({ id: '2', type: 'cancel', cancelsEntryId: '1' }),
+    ];
+    const agg = aggregate(entries, users);
+    expect(agg.totalSales).toBe(0);
+    expect(agg.drawerTotal).toBe(0);
+    expect(agg.users['まもうな'].allocation).toBe(0);
+    expect(agg.cancelledIds.has('1')).toBe(true);
+  });
+
+  it('お釣り差額調整（deltaCounts空・amountのみ）で不変条件が保たれる', () => {
+    // 1000円の品に5000円受取、お釣りは本来4000だが3900しか渡さなかった
+    const entries: LedgerEntry[] = [
+      entry({
+        id: '1', type: 'sale',
+        items: [{ itemId: 'a', name: '新刊', price: 1000, qty: 1, recipient: 'まもうな' }],
+        total: 1000, received: { '5000': 1 }, change: { '1000': 3, '500': 1, '100': 4 },
+      }),
+      entry({
+        id: '2', type: 'adjust', target: 'まもうな',
+        deltaCounts: {}, amount: 100, note: 'お釣り差額',
+      }),
+    ];
+    const agg = aggregate(entries, users);
+    expect(agg.drawerTotal).toBe(1100);
+    expect(agg.users['まもうな'].allocation).toBe(1100);
+  });
+
+  it('集計・精算の表示順は自分が先頭、以降は従来順', () => {
+    expect(orderUsersSelfFirst(['Azusa', 'まもうな', 'TS583'], 'まもうな'))
+      .toEqual(['まもうな', 'Azusa', 'TS583']);
+    expect(orderUsersSelfFirst(['Azusa', 'まもうな'], 'Azusa'))
+      .toEqual(['Azusa', 'まもうな']);
+    expect(orderUsersSelfFirst(['Azusa', 'まもうな'], null))
+      .toEqual(['Azusa', 'まもうな']);
+    expect(orderUsersSelfFirst(['Azusa', 'まもうな'], '方向幕量産者'))
+      .toEqual(['Azusa', 'まもうな']);
+  });
+
+  it('ユーザー別頒布物売上は受取人の分だけを数え、取消会計を除く', () => {
+    const entries: LedgerEntry[] = [
+      entry({
+        id: '1', type: 'sale',
+        items: [
+          { itemId: 'a', name: '新刊', price: 1000, qty: 2, recipient: 'まもうな' },
+          { itemId: 'b', name: '既刊', price: 500, qty: 1, recipient: 'Azusa' },
+        ],
+        total: 2500, received: { '5000': 1 }, change: { '1000': 2, '500': 1 },
+      }),
+      entry({
+        id: '2', type: 'sale',
+        items: [{ itemId: 'a', name: '新刊', price: 1000, qty: 1, recipient: 'まもうな' }],
+        total: 1000, received: { '1000': 1 }, change: {},
+      }),
+      entry({ id: '3', type: 'cancel', cancelsEntryId: '2' }),
+    ];
+    const agg = aggregate(entries, users);
+    expect(userItemSales(agg, 'まもうな')).toEqual([
+      { itemId: 'a', name: '新刊', soldQty: 2, soldAmount: 2000, consumedQty: 0 },
+    ]);
+    expect(userItemSales(agg, 'Azusa')).toEqual([
+      { itemId: 'b', name: '既刊', soldQty: 1, soldAmount: 500, consumedQty: 0 },
+    ]);
+    expect(userItemSales(agg, 'TS583')).toEqual([]);
+  });
+
+  it('残在庫を計算する（無制限は null）', () => {
+    const entries: LedgerEntry[] = [
+      entry({
+        id: '1', type: 'sale',
+        items: [{ itemId: 'a', name: '新刊', price: 1000, qty: 3, recipient: 'まもうな' }],
+        total: 3000, received: { '1000': 3 }, change: {},
+      }),
+    ];
+    const agg = aggregate(entries, users);
+    const item: Item = {
+      id: 'a', name: '新刊', price: 1000, stock: 10, recipient: 'まもうな',
+      updatedAt: 0, updatedBy: 'まもうな',
+    };
+    expect(remainingStock(item, agg)).toBe(7);
+    expect(remainingStock({ ...item, stock: null }, agg)).toBeNull();
+    // 無制限は stock 欠落でも戻ってくる
+    const roundTripped = { ...item } as Item;
+    delete (roundTripped as { stock?: unknown }).stock;
+    expect(normalizeItem(roundTripped).stock).toBeNull();
+    expect(remainingStock(roundTripped, agg)).toBeNull();
+    expect(normalizeItem({ ...item, stock: 0 }).stock).toBe(0);
+    expect(normalizeItem(item).stock).toBe(10);
+  });
+});
+
+describe('モード間受け渡し（transfer）とモード間分離', () => {
+  const branchUsers = ['ミチザワ', 'P'];
+  // 共有カタログの頒布物（統括部・関西支部で同一レコード）
+  const sharedItem: Item = {
+    id: 'shared-1', name: '矢切新刊', price: 1000, stock: 30, recipient: 'ミチザワ',
+    updatedAt: 0, updatedBy: 'ミチザワ',
+  };
+
+  it('関西支部の売上は統括部のレジ金・配分に混ざらず、残在庫もイベント別に計算される', () => {
+    const kansaiEntries: LedgerEntry[] = [
+      entry({
+        id: 'k1', type: 'reserve', actor: 'ミチザワ', target: 'ミチザワ',
+        counts: { '1000': 5 },
+      }),
+      entry({
+        id: 'k2', type: 'sale', actor: 'ミチザワ',
+        items: [{ itemId: 'shared-1', name: '矢切新刊', price: 1000, qty: 3, recipient: 'ミチザワ' }],
+        total: 3000, received: { '5000': 1 }, change: { '1000': 2 },
+      }),
+    ];
+    const yakiriEntries: LedgerEntry[] = [
+      entry({
+        id: 'y1', type: 'sale', actor: 'P',
+        items: [{ itemId: 'shared-1', name: '矢切新刊', price: 1000, qty: 1, recipient: 'ミチザワ' }],
+        total: 1000, received: { '1000': 1 }, change: {},
+      }),
+    ];
+    const kansai = aggregate(kansaiEntries, branchUsers);
+    const yakiri = aggregate(yakiriEntries, branchUsers);
+    expect(kansai.drawerTotal).toBe(8000);
+    expect(kansai.users['ミチザワ'].allocation).toBe(8000);
+    expect(yakiri.drawerTotal).toBe(1000);
+    expect(yakiri.users['ミチザワ'].allocation).toBe(1000);
+    // 在庫総数は共通（30）だが残数は各イベントの売上から別々に引く
+    expect(remainingStock(sharedItem, kansai)).toBe(27);
+    expect(remainingStock(sharedItem, yakiri)).toBe(29);
+  });
+
+  it('transfer-out は出金同等、transfer-in は準備金投入同等に配分・レジ金を動かす', () => {
+    // 関西支部で売れたミチザワの配分3000円を統括部へ受け渡す
+    const kansaiEntries: LedgerEntry[] = [
+      entry({
+        id: 'k1', type: 'sale', actor: 'ミチザワ',
+        items: [{ itemId: 'shared-1', name: '矢切新刊', price: 1000, qty: 3, recipient: 'ミチザワ' }],
+        total: 3000, received: { '1000': 3 }, change: {},
+      }),
+      entry({
+        id: 't1-out', type: 'transfer-out', actor: 'ミチザワ', target: 'ミチザワ',
+        counts: { '1000': 3 }, transferId: 't1',
+        counterpartMode: 'yakiri', counterpartEventId: 'ev-yakiri',
+        counterpartEventName: 'C109',
+      }),
+    ];
+    const yakiriEntries: LedgerEntry[] = [
+      entry({
+        id: 't1-in', type: 'transfer-in', actor: 'ミチザワ', target: 'ミチザワ',
+        counts: { '1000': 3 }, transferId: 't1',
+        counterpartMode: 'yakiri-kansai', counterpartEventId: 'ev-kansai',
+        counterpartEventName: '関西イベント',
+      }),
+    ];
+    const kansai = aggregate(kansaiEntries, branchUsers);
+    expect(kansai.users['ミチザワ'].sales).toBe(3000);
+    expect(kansai.users['ミチザワ'].transferredOut).toBe(3000);
+    expect(kansai.users['ミチザワ'].allocation).toBe(0);
+    expect(kansai.users['ミチザワ'].withdrawable).toBe(0);
+    expect(kansai.drawerTotal).toBe(0);
+    expect(kansai.drawer['1000']).toBe(0);
+
+    const yakiri = aggregate(yakiriEntries, branchUsers);
+    expect(yakiri.users['ミチザワ'].transferredIn).toBe(3000);
+    expect(yakiri.users['ミチザワ'].allocation).toBe(3000);
+    expect(yakiri.users['ミチザワ'].withdrawable).toBe(3000);
+    expect(yakiri.drawerTotal).toBe(3000);
+    // 不変条件は各支部で成立
+    expect(yakiri.users['ミチザワ'].allocation + yakiri.users['P'].allocation)
+      .toBe(yakiri.drawerTotal);
+  });
+
+  it('他モードのユーザーが受取人の売上も集計・精算に出る', () => {
+    // 関西支部で、受取人が統括部の P の頒布物が売れた
+    const entries: LedgerEntry[] = [
+      entry({
+        id: 'k1', type: 'sale', actor: 'ミチザワ',
+        items: [{ itemId: 'shared-2', name: '矢切既刊', price: 500, qty: 2, recipient: 'P' }],
+        total: 1000, received: { '1000': 1 }, change: {},
+      }),
+    ];
+    const agg = aggregate(entries, ['ミチザワ']);
+    expect(agg.users['P'].sales).toBe(1000);
+    expect(agg.users['P'].allocation).toBe(1000);
+    expect(agg.users['P'].withdrawable).toBe(1000);
+  });
+
+  it('ペア取消で送出・受入の両方が集計から消える', () => {
+    const out: LedgerEntry = entry({
+      id: 't1-out', type: 'transfer-out', actor: 'ミチザワ', target: 'ミチザワ',
+      counts: { '1000': 3 }, transferId: 't1',
+      counterpartMode: 'yakiri', counterpartEventId: 'ev-yakiri',
+    });
+    const inn: LedgerEntry = entry({
+      id: 't1-in', type: 'transfer-in', actor: 'ミチザワ', target: 'ミチザワ',
+      counts: { '1000': 3 }, transferId: 't1',
+      counterpartMode: 'yakiri-kansai', counterpartEventId: 'ev-kansai',
+    });
+    const kansai = aggregate(
+      [out, entry({ id: 'c1', type: 'cancel', actor: 'ミチザワ', cancelsEntryId: 't1-out' })],
+      branchUsers,
+    );
+    const yakiri = aggregate(
+      [inn, entry({ id: 'c2', type: 'cancel', actor: 'ミチザワ', cancelsEntryId: 't1-in' })],
+      branchUsers,
+    );
+    expect(kansai.users['ミチザワ'].transferredOut).toBe(0);
+    expect(kansai.drawerTotal).toBe(0);
+    expect(yakiri.users['ミチザワ'].transferredIn).toBe(0);
+    expect(yakiri.drawerTotal).toBe(0);
+  });
+
+  it('委託頒布: 統括部で売れたまもうな受取の売上は本人の配分・出金可能額・精算に出る', () => {
+    const yakiriUsers = ['ミチザワ', 'P', 'ひかみな', 'レイラー', 'まもうな', 'Azusa', '方向幕量産者'];
+    const entries: LedgerEntry[] = [
+      entry({
+        id: 'y1', type: 'reserve', actor: 'ミチザワ', target: 'ミチザワ',
+        counts: { '1000': 5, '500': 10, '100': 20 },
+      }),
+      entry({
+        id: 'y2', type: 'sale', actor: 'ミチザワ',
+        items: [{ itemId: 'shared-3', name: '委託新刊（まもうな）', price: 800, qty: 2, recipient: 'まもうな' }],
+        total: 1600, received: { '1000': 2 }, change: { '100': 4 },
+      }),
+    ];
+    const agg = aggregate(entries, yakiriUsers);
+    expect(agg.users['まもうな'].sales).toBe(1600);
+    expect(agg.users['まもうな'].allocation).toBe(1600);
+    expect(agg.users['まもうな'].withdrawable).toBe(1600);
+    // 精算支払い（出金）で本人の配分が減る
+    const paid = aggregate([
+      ...entries,
+      entry({
+        id: 'y3', type: 'withdraw', actor: 'ミチザワ', target: 'まもうな',
+        counts: { '1000': 1, '500': 1, '100': 1 }, note: '精算支払い',
+      }),
+    ], yakiriUsers);
+    expect(paid.users['まもうな'].allocation).toBe(0);
+    expect(paid.users['まもうな'].withdrawable).toBe(0);
+  });
+
+  it('maku⇔統括部の受け渡しペアで委託売上を maku 側配分へ移せる', () => {
+    // 統括部で売れた委託分1600円を maku イベントへ受け渡す
+    const yakiriEntries: LedgerEntry[] = [
+      entry({
+        id: 'y2', type: 'sale', actor: 'ミチザワ',
+        items: [{ itemId: 'shared-3', name: '委託新刊（まもうな）', price: 800, qty: 2, recipient: 'まもうな' }],
+        total: 1600, received: { '1000': 2 }, change: { '100': 4 },
+      }),
+      entry({
+        id: 't2-out', type: 'transfer-out', actor: 'ミチザワ', target: 'まもうな',
+        counts: { '1000': 1, '500': 1, '100': 1 }, transferId: 't2',
+        counterpartMode: 'maku', counterpartEventId: 'ev-maku',
+        counterpartEventName: 'C109',
+      }),
+    ];
+    const makuEntries: LedgerEntry[] = [
+      entry({
+        id: 't2-in', type: 'transfer-in', actor: 'ミチザワ', target: 'まもうな',
+        counts: { '1000': 1, '500': 1, '100': 1 }, transferId: 't2',
+        counterpartMode: 'yakiri', counterpartEventId: 'ev-yakiri',
+        counterpartEventName: 'C109',
+      }),
+    ];
+    const yakiri = aggregate(yakiriEntries, ['ミチザワ', 'まもうな']);
+    expect(yakiri.users['まもうな'].allocation).toBe(0);
+    expect(yakiri.users['まもうな'].transferredOut).toBe(1600);
+    const maku = aggregate(makuEntries, ['まもうな', 'Azusa', '方向幕量産者', 'TS583']);
+    expect(maku.users['まもうな'].transferredIn).toBe(1600);
+    expect(maku.users['まもうな'].allocation).toBe(1600);
+    expect(maku.drawerTotal).toBe(1600);
+    // ペア取消で両モードとも戻る
+    const yakiriCancelled = aggregate(
+      [...yakiriEntries, entry({ id: 'c3', type: 'cancel', actor: 'まもうな', cancelsEntryId: 't2-out' })],
+      ['ミチザワ', 'まもうな'],
+    );
+    const makuCancelled = aggregate(
+      [...makuEntries, entry({ id: 'c4', type: 'cancel', actor: 'まもうな', cancelsEntryId: 't2-in' })],
+      ['まもうな'],
+    );
+    expect(yakiriCancelled.users['まもうな'].allocation).toBe(1600);
+    expect(makuCancelled.users['まもうな'].allocation).toBe(0);
+    expect(makuCancelled.drawerTotal).toBe(0);
+  });
+});
+
+describe('settlementProgress（精算支払いの進捗）', () => {
+  const salesOnly: LedgerEntry[] = [
+    entry({
+      id: 's2', type: 'sale',
+      items: [
+        { itemId: 'a', name: '新刊', price: 600, qty: 1, recipient: 'まもうな' },
+        { itemId: 'b', name: '既刊', price: 400, qty: 1, recipient: 'Azusa' },
+      ],
+      total: 1000, received: { '1000': 1 }, change: {},
+    }),
+  ];
+
+  it('支払い前はレジ残金と未払い配分が残り、未完了', () => {
+    const p = settlementProgress(aggregate(salesOnly, users));
+    expect(p.drawerTotal).toBe(1000);
+    expect(p.unpaidTotal).toBe(1000);
+    expect(p.overpaidTotal).toBe(0);
+    expect(p.complete).toBe(false);
+  });
+
+  it('配分を出金で支払うとレジ残金・未払いが減り、全額で精算完了', () => {
+    const partial = settlementProgress(aggregate([
+      ...salesOnly,
+      entry({ id: 'w1', type: 'withdraw', target: 'まもうな', counts: { '500': 1, '100': 1 }, note: '精算支払い' }),
+    ], users));
+    expect(partial.drawerTotal).toBe(400);
+    expect(partial.unpaidTotal).toBe(400);
+    expect(partial.complete).toBe(false);
+
+    const done = settlementProgress(aggregate([
+      ...salesOnly,
+      entry({ id: 'w1', type: 'withdraw', target: 'まもうな', counts: { '500': 1, '100': 1 }, note: '精算支払い' }),
+      entry({ id: 'w2', type: 'withdraw', target: 'Azusa', counts: { '100': 4 }, note: '精算支払い' }),
+    ], users));
+    expect(done.drawerTotal).toBe(0);
+    expect(done.unpaidTotal).toBe(0);
+    expect(done.complete).toBe(true);
+  });
+
+  it('金種差額で多く渡すと渡し過ぎが残り、少なく渡した分は未払いに残る', () => {
+    // 1000円札1枚しかないレジで、まもうなに1000円全部渡した場合
+    const p = settlementProgress(aggregate([
+      ...salesOnly,
+      entry({ id: 'w1', type: 'withdraw', target: 'まもうな', counts: { '1000': 1 }, note: '精算支払い' }),
+    ], users));
+    expect(p.drawerTotal).toBe(0);
+    expect(p.unpaidTotal).toBe(400); // Azusa の未払い
+    expect(p.overpaidTotal).toBe(400); // まもうなの渡し過ぎ（後渡し対象）
+    expect(p.complete).toBe(false);
+  });
+
+  it('記録が無いイベントは精算完了扱いにしない', () => {
+    const p = settlementProgress(aggregate([], users));
+    expect(p.drawerTotal).toBe(0);
+    expect(p.complete).toBe(false);
+  });
+});
+
+describe('セット頒布物', () => {
+  const book: Item = {
+    id: 'book', name: '新刊', price: 1000, stock: 10,
+    recipient: 'まもうな', updatedAt: 0, updatedBy: 'まもうな',
+  };
+  const sticker: Item = {
+    id: 'sticker', name: 'ステッカー', price: 300, stock: null,
+    recipient: 'Azusa', updatedAt: 0, updatedBy: 'Azusa',
+  };
+  const set: Item = {
+    id: 'set', name: '新刊＋ステッカーセット', price: 1200, stock: null,
+    recipient: 'まもうな', kind: 'set',
+    components: [
+      { itemId: 'book', qty: 1 },
+      { itemId: 'sticker', qty: 1 },
+    ],
+    updatedAt: 0, updatedBy: 'まもうな',
+  };
+  const items = [book, sticker, set];
+
+  it('按分は最大剰余法で合計がセット価格に一致する', () => {
+    // 1200円を 1000:300 で按分 → 923.07… : 276.92… → 923 / 277
+    expect(allocateSetPrice(1200, [1000, 300])).toEqual([923, 277]);
+    expect(allocateSetPrice(1000, [1, 1, 1])).toEqual([334, 333, 333]);
+    expect(allocateSetPrice(500, [0, 0])).toEqual([0, 0]);
+    expect(allocateSetPrice(0, [1000, 300])).toEqual([0, 0]);
+  });
+
+  it('buildSaleLine は構成品と按分を受取人ごとにスナップショットする', () => {
+    const line = buildSaleLine(set, 2, items);
+    expect(line.price).toBe(1200);
+    expect(line.components).toEqual([
+      {
+        itemId: 'book', name: '新刊', qty: 1,
+        recipient: 'まもうな', price: 1000, amount: 923,
+      },
+      {
+        itemId: 'sticker', name: 'ステッカー', qty: 1,
+        recipient: 'Azusa', price: 300, amount: 277,
+      },
+    ]);
+    expect(line.allocations).toEqual([
+      { recipient: 'まもうな', amount: 923 },
+      { recipient: 'Azusa', amount: 277 },
+    ]);
+  });
+
+  it('構成品が全て0円ならセット受取人に全額配分する', () => {
+    const free: Item = { ...book, id: 'free', name: '無料ペーパー', price: 0 };
+    const freeSet: Item = {
+      ...set, id: 'free-set', price: 500, recipient: 'Azusa',
+      components: [{ itemId: 'free', qty: 2 }],
+    };
+    const line = buildSaleLine(freeSet, 1, [free, freeSet]);
+    expect(line.allocations).toEqual([{ recipient: 'Azusa', amount: 500 }]);
+  });
+
+  it('セット販売で売上按分・構成品消費が集計され、取消で戻る', () => {
+    const sale = entry({
+      id: 's1', type: 'sale',
+      items: [buildSaleLine(set, 2, items)],
+      total: 2400, received: { '1000': 2, '100': 4 }, change: {},
+    });
+    const agg = aggregate([sale], users);
+    expect(agg.users['まもうな'].sales).toBe(923 * 2);
+    expect(agg.users['Azusa'].sales).toBe(277 * 2);
+    expect(agg.items['set'].soldQty).toBe(2);
+    expect(agg.items['set'].soldAmount).toBe(2400);
+    expect(agg.items['book'].consumedQty).toBe(2);
+    expect(agg.items['book'].soldAmount).toBe(0);
+    // 配分合計 = レジ金（不変条件）
+    expect(
+      agg.users['まもうな'].allocation + agg.users['Azusa'].allocation,
+    ).toBe(agg.drawerTotal);
+    // ユーザー別頒布物売上は自分の按分だけ
+    expect(userItemSales(agg, 'Azusa')).toEqual([
+      {
+        itemId: 'set', name: '新刊＋ステッカーセット',
+        soldQty: 2, soldAmount: 277 * 2, consumedQty: 0,
+      },
+    ]);
+    // 取消で売上・消費とも戻る
+    const cancelled = aggregate(
+      [sale, entry({ id: 'c1', type: 'cancel', cancelsEntryId: 's1' })],
+      users,
+    );
+    expect(cancelled.users['まもうな'].sales).toBe(0);
+    expect(cancelled.items['book']?.consumedQty ?? 0).toBe(0);
+    expect(remainingStock(book, cancelled, items)).toBe(10);
+  });
+
+  it('セット残在庫は構成品残在庫から算出し、無制限構成品は上限にならない', () => {
+    const empty = aggregate([], users);
+    // book 10冊、sticker 無制限 → セットは10
+    expect(remainingStock(set, empty, items)).toBe(10);
+    const allUnlimited: Item = {
+      ...set, id: 'set2', components: [{ itemId: 'sticker', qty: 3 }],
+    };
+    expect(remainingStock(allUnlimited, empty, [sticker, allUnlimited])).toBeNull();
+    // 構成品が見つからなければ0
+    const broken: Item = {
+      ...set, id: 'set3', components: [{ itemId: 'gone', qty: 1 }],
+    };
+    expect(remainingStock(broken, empty, [broken])).toBe(0);
+    // 単品販売＋セット消費の両方で単品在庫が減る
+    const entries: LedgerEntry[] = [
+      entry({
+        id: 's1', type: 'sale', total: 3400,
+        items: [
+          buildSaleLine(book, 1, items),
+          buildSaleLine(set, 2, items),
+        ],
+        received: { '1000': 3, '100': 4 }, change: {},
+      }),
+    ];
+    const agg = aggregate(entries, users);
+    expect(remainingStock(book, agg, items)).toBe(10 - 1 - 2);
+    expect(remainingStock(set, agg, items)).toBe(7);
+  });
+
+  it('カート内の単品とセットで同じ構成品在庫を取り合う', () => {
+    const scarce: Item = { ...book, stock: 2 };
+    const scarceItems = [scarce, sticker, set];
+    const agg = aggregate([], users);
+    // 単品2冊がカートにあるとセットは追加できない
+    expect(canAddToCart(set, { book: 2 }, scarceItems, agg)).toBe(false);
+    expect(canAddToCart(set, { book: 1 }, scarceItems, agg)).toBe(true);
+    // セット2組がカートにあると単品は追加できない
+    expect(canAddToCart(scarce, { set: 2 }, scarceItems, agg)).toBe(false);
+    expect(canAddToCart(scarce, { set: 1 }, scarceItems, agg)).toBe(true);
+  });
+
+  it('オブジェクト形式 components を正規化し重複を合算する', () => {
+    const raw = {
+      ...set,
+      components: {
+        0: { itemId: 'book', qty: 1 },
+        1: { itemId: 'book', qty: 2 },
+        2: { itemId: 'sticker', qty: 1 },
+      },
+    } as unknown as Item;
+    const normalized = normalizeItem(raw);
+    expect(normalized.kind).toBe('set');
+    expect(normalized.components).toEqual([
+      { itemId: 'book', qty: 3 },
+      { itemId: 'sticker', qty: 1 },
+    ]);
+  });
+});

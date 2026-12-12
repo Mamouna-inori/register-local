@@ -1,0 +1,594 @@
+/* E233系 TIMS モニタ再現（自前CSS）。配色はexe逆解析値: Monitor.TIMSColorsパレットに
+   明るさ既定値4（HSL輝度+4/45）を適用した表示色。グラデーションなし。 */
+:root{
+  --bezel:#000; --header:#000; --bg:#5b6862; --panel:#475555;
+  --panel-dark:#373f46; --panel-light:#98a4b8; --display:#000;
+  --line:#d6d6d9; --line-dim:#98a4b8; --text:#fff; --text-dim:#d6d6d9;
+  --green:#a9fcc3; --cyan:#41fbff; --cyan-pale:#aae2ff;
+  --yellow:#fffb3c; --red:#ff403c;
+  --blue:#365e79; --blue-hover:#365e79; --blue-pressed:#31556a;
+  --selected-bg:#fff6c3; --selected-text:#000;
+  --font:"MS Gothic","ＭＳ ゴシック","DotGothic16","Hiragino Kaku Gothic ProN",sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;height:100%}
+#root{height:100%}
+body{
+  background:var(--bezel); color:var(--text); font-family:var(--font);
+  font-size:16px; line-height:1.35; height:100dvh; overflow:hidden;
+  font-variant-numeric:tabular-nums;
+  -webkit-tap-highlight-color:transparent; overscroll-behavior:none;
+  -webkit-font-smoothing:none; text-rendering:optimizeSpeed;
+}
+b,strong{color:var(--cyan-pale);font-weight:normal}
+button{font-family:var(--font);font-size:16px;cursor:pointer}
+input,select,textarea{font-family:var(--font);font-size:16px}
+
+/* ---- TIMS タッチボタン（立体ベベル） ---- */
+.tbtn{
+  display:inline-flex;align-items:center;justify-content:center;gap:8px;
+  min-height:44px;padding:5px 14px;border-radius:0;text-align:center;
+  color:#fff;background:var(--blue);line-height:1.25;overflow-wrap:break-word;word-break:keep-all;
+  border-top:2px solid #fff;border-left:2px solid #b7c2d4;
+  border-bottom:2px solid #1e3c3c;border-right:2px solid #31556a;
+  box-shadow:inset 1px 1px 0 #98a4b8,inset -1px -1px 0 #373f46;
+}
+.tbtn:hover{background:var(--blue-hover)}
+.tbtn:active,.tbtn.tbtn-pressed,.tbtn.tbtn-selected{
+  background:var(--blue-pressed);
+  border-top:2px solid #1e3c3c;border-left:2px solid #31556a;
+  border-bottom:2px solid #b7c2d4;border-right:2px solid #fff;
+  box-shadow:inset 1px 1px 0 #373f46,inset -1px -1px 0 #98a4b8;
+}
+.tbtn.tbtn-selected{background:var(--selected-bg);color:var(--selected-text)}
+/* exe TIMSButton.OnPaintはEnabledを描画条件に使わないため、無効時も通常面・白文字・
+   通常ベベルのまま（押下だけ無効）。明るい灰色面にはしない。 */
+.tbtn:disabled{
+  background:var(--blue);color:#fff;cursor:default;
+  border-top:2px solid #fff;border-left:2px solid #b7c2d4;
+  border-bottom:2px solid #1e3c3c;border-right:2px solid #31556a;
+  box-shadow:inset 1px 1px 0 #98a4b8,inset -1px -1px 0 #373f46;
+}
+.tbtn-error:disabled{background:#ff403c}
+.tbtn-error{
+  background:#ff403c;
+  border-top:2px solid #fff;border-left:2px solid #ffb3ab;
+  border-bottom:2px solid #1e3c3c;border-right:2px solid #31556a;
+  box-shadow:inset 1px 1px 0 #98a4b8,inset -1px -1px 0 #373f46;
+}
+.tbtn-error:hover{background:#ff403c}
+.tbtn-error:active{background:#ff403c}
+.tbtn-small{min-height:40px;padding:4px 10px}
+.tbtn-large{min-height:48px;padding:6px 20px}
+.tbtn-full{width:100%}
+.ticon-btn{min-width:36px;height:36px;padding:0 6px;flex-shrink:0}
+.ticon-btn.tbtn-small{min-width:36px;height:36px;padding:0 2px}
+
+/* ---- 面・カード・リスト ---- */
+.tpaper{background:#000;border:1px solid var(--line);border-radius:0}
+.tcard{background:#000;border:1px solid var(--line);border-radius:0}
+.tcard-action{display:block;width:100%;text-align:left;background:none;border:0;padding:0;color:inherit;min-height:44px}
+.tcard-action:active{background:var(--panel-dark)}
+.tcard-content{padding:10px}
+.tlist{list-style:none;margin:0;padding:0;background:#000;color:#fff}
+.tlist-item{
+  display:flex;align-items:center;gap:6px;min-height:44px;padding:4px 10px;
+  border-bottom:1px solid var(--line);
+}
+.tlist-item:last-child{border-bottom:0}
+.tlist-item-main{flex:1;min-width:0}
+.tlist-secondary{color:var(--text-dim)}
+.tdivider{border:0;border-top:1px solid var(--line-dim);margin:8px 0}
+
+/* ---- 注記・表示帯 ----
+   単なる注記・説明はexe infoLabel様式: 本文下部・操作段直上にシアン185
+   （#41fbff）文字で「※〜」と置く（C01AB infoLabel 51,396・378x18、
+   C07BA 132,357・342x18、C07AB 25,357・225x18。地色に直接、罫なし）。
+   注意: 黒地・黄罫・黄文字。エラー: 赤帯（パレット30）・白文字。
+   完了: 黒地・緑罫・緑文字。角丸・影・グラデーションなし。 */
+.tscreen-note{
+  flex-shrink:0;color:var(--cyan);font-size:16px;line-height:1.25;
+  min-height:20px;padding:2px 12px;overflow-wrap:anywhere;
+}
+.tscreen-note b{color:#fff}
+.talert{
+  flex-shrink:0;display:flex;align-items:center;gap:8px;padding:6px 8px;
+  background:#000;border:1px solid var(--line);color:#fff;
+}
+/* info帯は残さない方針だが、使われた場合も水色注記として見えるようにする */
+.talert-info{background:transparent;border:0;color:var(--cyan);padding:2px 12px}
+.talert-warning{background:#000;border-color:var(--yellow);color:var(--yellow)}
+.talert-error{background:#ff403c;border-color:#ff403c;color:#fff}
+.talert-success{background:#000;border-color:var(--green);color:var(--green)}
+.talert-body{flex:1;min-width:0}
+
+/* ---- 入力欄（黒地シアン文字の表示器風） ---- */
+.tfield{display:block;width:100%}
+.tfield-label{display:block;color:var(--text-dim);margin-bottom:2px;font-size:14px;line-height:1.25}
+.tfield-input{
+  display:block;width:100%;min-height:44px;padding:8px 10px;border-radius:0;
+  background:var(--display);color:#fff;
+  border:1px solid var(--line);outline:none;
+}
+.tfield-input:focus{border:2px solid var(--cyan);padding:7px 9px}
+.tfield-input:disabled{color:#98a4b8}
+.tfield-error .tfield-input{border-color:var(--red)}
+.tfield-helper{color:var(--red);margin-top:4px}
+.tfield-small .tfield-input{min-height:40px;padding:6px 10px}
+.tfield-small .tfield-input:focus{padding:5px 9px}
+.tfield-standard .tfield-input{min-height:36px;padding:4px 4px;text-align:center}
+.tselect-btn{width:100%;justify-content:space-between;min-height:44px;text-align:left}
+
+/* ---- 全画面選択（旧Selectドロップダウン） ----
+   配置基準は本文域全体を包む .tscan-wrap（position:relative）。
+   上部帯・下部黒帯はラッパーの外なので inset:0 で本文域
+   （タイトル行〜操作段）を完全に覆う。以前の top:63px/bottom:76px は
+   シェル基準の値で、走査ラッパー導入後は上下にずれて元の画面が
+   二重に見えていた。 */
+.tselect-screen{
+  position:absolute;inset:0;z-index:100;background:var(--bg);
+  display:flex;flex-direction:column;
+}
+.tselect-title-row{
+  flex-shrink:0;display:flex;align-items:center;gap:12px;
+  padding:2px 12px;border-bottom:1px solid var(--line-dim);
+}
+.tselect-code{color:#fff}
+.tselect-screen-body{flex:1;min-height:0;overflow:hidden}
+.tselect-grid{
+  display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:12px;align-content:start;
+}
+.tselect-item{height:54px;width:100%;min-width:0;justify-content:center;text-align:center;overflow:hidden}
+@media (min-width:600px){
+  .tselect-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .tselect-item{height:64px}
+}
+@media (min-width:900px){
+  .tselect-grid{grid-template-columns:repeat(auto-fill,minmax(min(280px,100%),1fr))}
+  .tselect-title-row{gap:32px;padding:2px 24px}
+}
+
+/* ---- トグルボタン（消灯防止と同じ: ON=黄色地凹み＋ON、OFF=通常面＋OFF） ---- */
+.ttoggle-btn{
+  align-self:flex-start;min-width:200px;max-width:100%;min-height:46px;
+  justify-content:space-between;gap:16px;padding:6px 14px;text-align:left;
+}
+.ttoggle-label{overflow-wrap:anywhere}
+.ttoggle-state{flex-shrink:0}
+@media (min-width:900px){.ttoggle-btn{min-width:240px}}
+
+/* ---- グリッド ---- */
+.tgrid{display:flex;flex-wrap:wrap}
+.tgrid-item{flex-grow:0;flex-shrink:0;min-width:0}
+.tgrid-item{flex-basis:var(--xs,100%);max-width:var(--xs,100%)}
+@media (min-width:600px){.tgrid-item{flex-basis:var(--sm,var(--xs,100%));max-width:var(--sm,var(--xs,100%))}}
+@media (min-width:900px){.tgrid-item{flex-basis:var(--md,var(--sm,var(--xs,100%)));max-width:var(--md,var(--sm,var(--xs,100%)))}}
+@media (min-width:1200px){.tgrid-item{flex-basis:var(--lg,var(--md,var(--sm,var(--xs,100%))));max-width:var(--lg,var(--md,var(--sm,var(--xs,100%))))}}
+
+.tprogress{
+  display:inline-block;width:32px;height:32px;border:4px solid var(--panel-dark);
+  border-top-color:var(--cyan);animation:tspin 0.8s steps(8) infinite;
+}
+@keyframes tspin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.tprogress{animation:none}}
+
+/* ---- 設定ボタン点滅（exe: 選択でsetButton.Blink=1、400msタイマーで白面/青文字⇔青面/白文字） ---- */
+@keyframes tbtn-set-blink{
+  0%,49%{background:#fff;color:#4141ff}
+  50%,100%{background:var(--blue);color:#fff}
+}
+.tbtn-set-blink{animation:tbtn-set-blink 0.8s steps(1) infinite}
+@media (prefers-reduced-motion:reduce){.tbtn-set-blink{animation:none;background:#fff;color:#4141ff}}
+
+/* ---- 最下部黒帯（exe BottomPanel 800x101: ボタン90x65、表示域286x20x3、
+   音量/明るさ36x72。スマホは表示域を潰さない幅、PCはexe比率で拡大） ---- */
+.tbottom-band{
+  flex-shrink:0;display:flex;gap:4px;align-items:stretch;
+  padding:6px 5px calc(6px + env(safe-area-inset-bottom));
+  background:#000;
+}
+.tbottom-btn{width:62px;min-height:64px;padding:4px 1px;flex-shrink:0;font-size:14px;white-space:nowrap}
+.tbottom-btn-register{width:44px;font-size:16px}
+.tbottom-small{width:28px;min-height:64px;padding:4px 1px;flex-shrink:0}
+.tbottom-toggle{
+  width:40px;min-height:64px;padding:4px 1px;flex-shrink:0;
+  flex-direction:column;gap:0;line-height:1.15;font-size:14px;white-space:nowrap;
+}
+.tbottom-toggle-wake{width:46px;font-size:13px}
+.tbottom-toggle span{display:block;white-space:nowrap}
+.tbottom-toggle-on{background:var(--selected-bg);color:var(--selected-text);
+  border-top:2px solid #1e3c3c;border-left:2px solid #31556a;
+  border-bottom:2px solid #b7c2d4;border-right:2px solid #fff;
+  box-shadow:inset 1px 1px 0 #373f46,inset -1px -1px 0 #98a4b8}
+.tmsg-area{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;justify-content:center}
+.tmsg-row{
+  min-height:20px;padding:0 4px;display:flex;align-items:center;
+  background:#475555;color:#fff;font-size:13px;line-height:1.25;letter-spacing:0;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.tmsg-row-warn{color:var(--yellow)}
+.tmsg-row-error{background:#ff403c;color:#fff}
+.tmsg-row-ok{color:var(--green)}
+@media (min-width:600px){
+  .tbottom-band{gap:6px;padding-left:8px;padding-right:8px}
+  .tbottom-btn{width:76px;font-size:16px}
+  .tbottom-btn-register{width:60px}
+  .tbottom-toggle{width:48px}
+  .tbottom-toggle-wake{width:56px}
+  .tbottom-small{width:32px}
+  .tmsg-row{font-size:14px}
+}
+@media (min-width:900px){
+  .tbottom-band{gap:8px;padding:6px 10px calc(6px + env(safe-area-inset-bottom))}
+  .tbottom-btn{width:90px;min-height:72px}
+  .tbottom-btn-register{width:90px}
+  .tbottom-toggle{width:56px;min-height:72px}
+  .tbottom-toggle-wake{width:72px}
+  .tbottom-small{width:36px;min-height:72px}
+  .tmsg-row{height:20px;font-size:14px}
+}
+/* ---- 操作ボタン段（下部帯の上） ---- */
+.toperation-row{
+  flex-shrink:0;display:flex;gap:6px;align-items:stretch;flex-wrap:wrap;
+  justify-content:flex-end;padding:6px 8px;
+}
+
+/* 画面タイトル平体化（exe: titleLabel Zoom=(2,1)、フォント18の横2倍） */
+.ttitle{display:inline-block;font-size:16px;line-height:1.25;color:var(--green);
+  transform:scaleX(2);transform-origin:left center;white-space:nowrap}
+
+/* 右上「初期選択」（exe上部帯右端の2行ボタン） */
+.tinitial-btn{width:52px;height:54px;min-height:54px;padding:2px 1px;flex-shrink:0;flex-direction:column;gap:0;line-height:1.15;white-space:nowrap}
+.tinitial-btn span{display:block;white-space:nowrap}
+
+/* 遷移待ちの凹み表示中は点滅アニメーションより凹みを優先 */
+.tbtn.tbtn-pressed{animation:none;background:var(--blue-pressed);color:#fff}
+.tbtn-error.tbtn-pressed{background:#ff403c}
+
+/* ---- 表（exe C07AA案内設定の黒パネル表: blackPanel 609x229、地0黒・文字215白・
+   罫線232、見出し列113・値列439、行高22、フォント18） ---- */
+.ttable-wrap{background:#000;border:1px solid var(--line);overflow-x:auto}
+/* table-layout固定＋数値列の固定幅で、桁数が変わっても列幅が変わらない */
+table.ttable{
+  width:100%;border-collapse:collapse;background:#000;color:#fff;font-size:16px;
+  table-layout:fixed;font-variant-numeric:tabular-nums;
+}
+.ttable th,.ttable td{
+  border:1px solid var(--line);padding:1px 6px;height:24px;
+  text-align:left;vertical-align:middle;overflow-wrap:anywhere;
+}
+.ttable th{color:#fff;font-weight:normal;white-space:nowrap}
+.ttable td.num,.ttable th.num{
+  text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  font-variant-numeric:tabular-nums;
+}
+/* 数値列の固定幅（最大桁数分を確保。見出し行の幅で列が決まる） */
+.ttable th.col-amount{width:108px}   /* 金額・配分額・売上: -100,000円級 */
+.ttable th.col-price{width:96px}     /* 単価: 10,000円級 */
+.ttable th.col-denom{width:92px}     /* 金種: 10,000円 */
+.ttable th.col-qty{width:56px}       /* 数量 */
+.ttable th.col-count{width:72px}     /* 枚数: 100枚級 */
+.ttable th.col-salesqty{width:72px}  /* 販売数: 100点級 */
+.ttable th.col-stock{width:60px}     /* 在庫: 100枚級 */
+.ttable th.col-count-ctrl{width:152px} /* − 枚数 ＋ 操作列 */
+/* お釣り表示画面の金種表は大きく */
+table.tchange-table{font-size:20px}
+.tchange-table th,.tchange-table td{height:34px;padding:2px 8px}
+.tchange-table th.col-denom{width:116px}
+.tchange-table th.col-count{width:88px}
+.tchange-table th.col-amount{width:132px}
+.ttable td.ctr,.ttable th.ctr{text-align:center;white-space:nowrap}
+.ttable tr.ttotal td{border-top:2px solid var(--line);color:var(--yellow)}
+.ttable tr.tselected td{background:var(--selected-bg);color:var(--selected-text)}
+.ttable .tdim{color:var(--text-dim)}
+.ttable .tneg{color:var(--red)}
+.trow{display:flex;align-items:center;gap:6px;min-height:40px;padding:2px 8px;
+  background:#000;border-bottom:1px solid var(--line)}
+.trow:last-child{border-bottom:0}
+.tlist-head{
+  display:flex;align-items:center;gap:8px;min-height:24px;padding:1px 10px;
+  background:#000;color:#fff;border-bottom:1px solid var(--line);
+}
+
+/* ---- 固定画面レイアウト（画面全体スクロールを避け、一覧だけ内部スクロール） ----
+   シェル高さはvisualViewport実測値（--app-height）を優先する。Androidの
+   スタンドアロンPWAでは100dvhがナビバー分まで含んで下部黒帯が画面外に
+   はみ出すため。注記・警告・エラーはflex-shrink:0で本文域（flex:1,
+   min-height:0）から差し引かれ、全体高さは変わらない。 */
+.tapp-shell{
+  height:100dvh;height:var(--app-height,100dvh);
+  max-height:100dvh;max-height:var(--app-height,100dvh);
+  overflow:hidden;
+}
+.tapp-panel{height:100%;min-height:0}
+.tscreen-fill{height:100%;min-height:0;display:flex;flex-direction:column}
+.tscroll-area{flex:1;min-height:0;overflow:hidden}
+.tlist-scroll{flex:1;min-height:0;overflow:hidden}
+.tcompact-stack{display:flex;flex-direction:column;gap:8px;min-height:0}
+/* ---- 上部帯（exe TopPanel_Digital 800x63 の要素配置を照合:
+   左0-224=通告/規制一覧/指令情報/運行情報ボタン域→ユーザー/イベント/モード表示、
+   区切り線panel4 2x63@224、時刻ブロック224-389（hour245/minute298/second352
+   各36x18、commonLabel@281に「：　：/km/h/km」、速度299,21 54x18、
+   キロ程227,41 144x18→売上/会計数）、区切り線panel5 2x63@389、
+   故障発生394/機器情報449ボタン域→空白、灰色パネルpanel1@508,4・panel2@508,29
+   各176x20、非常通報688域→空白、初期選択54x55@746,4） ---- */
+.ttop-band{
+  flex-shrink:0;background:#000;display:flex;align-items:stretch;gap:0;
+  height:calc(63px + env(safe-area-inset-top));
+  padding-top:env(safe-area-inset-top);
+}
+.ttop-left{
+  flex:1;min-width:0;padding:2px 6px 2px 10px;
+  display:flex;flex-direction:column;justify-content:center;
+}
+.ttop-row{display:flex;align-items:baseline;height:19px;line-height:19px;white-space:nowrap;overflow:hidden}
+.ttop-value{color:#fff;overflow:hidden;text-overflow:ellipsis}
+.ttop-value-cyan{color:var(--cyan)}
+.ttop-value-dim{color:var(--text-dim);font-size:13px}
+.ttop-clock{
+  width:96px;flex-shrink:0;border-left:2px solid var(--line-dim);
+  border-right:2px solid var(--line-dim);
+  padding:2px 6px;display:flex;flex-direction:column;justify-content:center;
+}
+.ttop-time{color:#fff;font-size:16px;line-height:19px;white-space:nowrap;letter-spacing:1px}
+.ttop-colon{margin:0 1px}
+.ttop-clock-sub{color:#fff;font-size:13px;line-height:19px;text-align:right;white-space:nowrap;overflow:hidden}
+.ttop-spacer{display:none}
+.ttop-panels{
+  width:96px;flex-shrink:0;
+  display:flex;flex-direction:column;justify-content:center;gap:5px;padding:4px 4px 4px 6px;
+}
+.ttop-panel{
+  height:20px;background:#475555;color:#fff;font-size:13px;line-height:20px;
+  padding:0 3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.ttop-gap{display:none}
+.ttop-initial{flex-shrink:0;display:flex;align-items:center;padding:4px 4px 4px 2px}
+@media (max-width:419px){
+  .ttop-clock{width:92px;padding:2px 4px}
+  .ttop-panels{width:92px;padding-left:4px}
+  .ttop-panel{font-size:12px}
+}
+@media (max-width:339px){.ttop-panels{display:none}.ttop-clock{width:92px}}
+@media (min-width:600px){
+  .ttop-clock{width:150px;padding:2px 10px}
+  .ttop-time{font-size:18px;letter-spacing:3px}
+  .ttop-clock-sub{font-size:14px}
+  .ttop-panels{width:140px}
+}
+@media (min-width:900px){
+  /* 800幅の比率を1180パネルへ: 左28% / 時刻20.6% / 空白14.9% / 灰パネル22% / 空白7.3% / 初期6.8% */
+  .ttop-left{flex:0 0 28%;padding-left:16px}
+  .ttop-clock{width:20.6%;padding:2px 12px}
+  .ttop-time{font-size:20px;letter-spacing:4px;line-height:20px}
+  .ttop-clock-sub{font-size:15px}
+  .ttop-spacer{display:block;flex:0 0 14.9%}
+  .ttop-panels{width:22%;padding:4px 0;gap:5px}
+  .ttop-panel{height:20px;font-size:14px;padding:0 6px}
+  .ttop-gap{display:block;flex:1}
+  .ttop-initial{padding:4px 6px 4px 0}
+  .tinitial-btn{width:72px;height:55px;min-height:55px}
+}
+
+/* ---- 入力画面・広幅レイアウト ---- */
+.tscreen-body{
+  flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:8px;
+}
+.tscreen-body-inner{width:100%}
+.tcounts-table td{height:36px;padding:1px 6px}
+.tcounts-table tr.tover td{color:var(--red)}
+.tcount-ctrl{display:inline-flex;align-items:center;gap:4px}
+.tcount-ctrl .ticon-btn{width:38px;min-width:38px;height:38px;min-height:38px;padding:0}
+.tcount-ctrl .tfield{width:56px}
+.tcount-ctrl .tfield-input{min-height:38px;height:38px;padding:2px 4px;text-align:center}
+.tcount-ctrl .tfield-input:focus{padding:1px 3px}
+@media (min-width:900px){
+  .tscreen-body{padding:12px 16px}
+  .tform-stack{
+    display:grid!important;grid-template-columns:minmax(320px,5fr) minmax(420px,7fr);
+    gap:12px 16px!important;align-items:start;align-content:start;
+  }
+  .tform-stack>*{min-width:0}
+  .tform-stack>.tcounts-editor{grid-row:span 2}
+  .tform-stack>.talert{grid-column:1/-1}
+  .tscreen-note{padding-left:16px;padding-right:16px}
+  .tfield-input,.tselect-btn{min-height:48px}
+  .toperation-row{padding:8px 16px}
+  .toperation-row .tbtn{min-width:105px;min-height:46px}
+  .tcash-layout{
+    display:grid!important;grid-template-columns:minmax(360px,5fr) minmax(420px,7fr);
+    grid-template-rows:auto 1fr auto;gap:12px 16px!important;align-items:start;
+  }
+  .tcash-layout>*{min-width:0}
+  .tcash-layout>:first-child{grid-row:1/3}
+  .tcash-layout>.tcash-actions{grid-column:1/-1}
+  .tsummary-layout>*{min-width:0}
+}
+
+/* ---- 全画面統一監査（2026-12-12）: 選択肢・頒布物も通常ボタンと同じベベル格子 ---- */
+.tchoice-btn{width:100%;min-width:0;height:60px;flex-direction:column;gap:2px;padding:8px;overflow:hidden}
+.tchoice-btn>*{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tchoice-sub{color:var(--text-dim);font-size:14px}
+.tbtn-selected .tchoice-sub{color:#000}
+@media (min-width:900px){.tchoice-btn{height:88px}}
+/* レジ画面: 頒布物ベベルボタン格子＋カート黒地表。PCは全面配分 */
+.tregister-layout{flex:1;min-height:0;display:flex;flex-direction:column;gap:8px}
+.tregister-items{flex:1;min-height:0;overflow:hidden}
+.titem-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;align-content:start}
+.titem-btn{
+  width:100%;min-width:0;height:56px;min-height:56px;padding:8px 10px;
+  flex-direction:row;align-items:center;justify-content:flex-start;gap:8px;
+  text-align:left;overflow:hidden;
+}
+.titem-title{flex:1;min-width:0;display:flex;align-items:baseline;gap:4px}
+.titem-name{flex:0 1 auto;min-width:0;line-height:1.3}
+/* 品名直後の残在庫。灰色小文字だが青面・黄色地（カート入り）・完売通常面で読める明度。
+   flex-shrink:0で長い品名の省略時も見切れない */
+.titem-remaining{flex-shrink:0;font-size:13px;line-height:1.2;color:#c3ccd4;white-space:nowrap}
+.tbtn-selected .titem-remaining{color:#5a5a52}
+.titem-price{flex-shrink:0;font-size:20px;line-height:1.2;color:var(--cyan);white-space:nowrap}
+.titem-soldout{flex-shrink:0;color:var(--yellow);white-space:nowrap}
+.tbtn-selected .titem-price,.tbtn-selected .titem-soldout{color:#000}
+.tcart-panel{flex-shrink:0;height:46%;display:flex;flex-direction:column;padding:8px}
+.tcart-head{display:flex;align-items:center;min-height:24px;margin-bottom:6px}
+.tcart-table td{height:44px;overflow:hidden;overflow-wrap:normal;word-break:keep-all}
+.tcart-name{display:block;line-height:22px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.tcart-recipient{display:block;line-height:18px;color:var(--text-dim);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.tcart-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;margin-top:8px}
+.tcart-actions .tbtn{min-width:105px;min-height:46px}
+.tfunction-row{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+@media (min-width:600px){
+  .titem-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .titem-btn{
+    height:104px;min-height:104px;flex-direction:column;
+    align-items:stretch;justify-content:flex-start;gap:2px;
+  }
+  .titem-title{flex:none;width:100%}
+  .titem-price{font-size:24px;margin-top:auto;text-align:right}
+  .titem-soldout{text-align:right}
+}
+@media (min-width:900px){
+  .tregister-layout{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:12px}
+  .titem-grid{grid-template-columns:repeat(auto-fill,minmax(min(230px,100%),1fr))}
+  .titem-btn{height:116px;min-height:116px}
+  .tcart-panel{height:100%}
+  .tfunction-row .tbtn{min-width:105px;min-height:46px}
+}
+
+/* ---- 金額テンキー（exe C02AA行先設定: 全面パネル778x99、キー48x39ピッチ50の
+   2段ストリップ、入力中の値欄は黄色地。金額用に１〜０・00・←・クリア） ---- */
+.tkeypad{border:1px solid var(--line-dim);padding:6px}
+.tkeypad-head{
+  display:flex;align-items:center;gap:12px;min-height:36px;padding:0 2px 6px;
+}
+.tkeypad-label{color:#fff;white-space:nowrap}
+.tkeypad-value{
+  margin-left:auto;min-width:150px;padding:2px 10px;text-align:right;
+  background:var(--selected-bg);color:var(--selected-text);
+  border:1px solid var(--line);font-size:20px;line-height:1.3;white-space:nowrap;
+}
+.tkeypad-keys{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px}
+.tkey{min-height:44px;padding:2px 1px;font-size:18px}
+.tkey-clear{grid-column:span 2;font-size:16px}
+@media (min-width:600px){
+  .tkeypad-keys{grid-template-columns:repeat(13,minmax(0,1fr))}
+  .tkey{min-height:46px}
+  .tkey-clear{grid-column:auto}
+}
+@media (min-width:900px){
+  .tform-stack>.tkeypad{grid-column:1/-1}
+  .tkeypad{padding:8px}
+  .tkey{min-height:48px;font-size:20px}
+}
+
+/* ---- ページング（exe前画面/次画面105x46、操作段右側） ---- */
+.tpage-nav{display:inline-flex;gap:6px;align-items:stretch}
+.tpage-indicator{
+  display:inline-flex;align-items:center;justify-content:center;min-width:44px;
+  padding:2px 6px;background:#000;color:#fff;border:1px solid var(--line-dim);
+  font-variant-numeric:tabular-nums;white-space:nowrap;
+}
+.tpage-btn{min-width:72px;min-height:46px;padding:4px 6px;white-space:nowrap}
+@media (min-width:900px){.tpage-btn{min-width:105px}}
+/* ページング対象リスト: 行高固定＋省略表示で1ページ分が必ず収まる */
+.tlist-item-main>div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tpaged-list{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column}
+.tpaged-list .tlist{flex:1;min-height:0;overflow:hidden}
+.trows-52 .tlist-item{height:52px;min-height:52px;overflow:hidden}
+.trows-56 .tlist-item{height:56px;min-height:56px;overflow:hidden}
+.titem-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* レジ金ユーザー別表: 1行52px固定（名前＋内訳1行省略）。
+   td自体のdisplayは変えない（変えるとセルが壊れて行高が膨らむ） */
+.tcash-user-table td{height:52px;overflow:hidden}
+.tcash-user-name{display:block;line-height:24px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tcash-user-detail{
+  display:block;line-height:20px;font-size:13px;color:var(--text-dim);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+/* レジ金金種表はスマホで詰めてユーザー表の表示域を確保する */
+@media (max-width:899px){
+  .tcash-denom-table{font-size:14px}
+  .tcash-denom-table th,.tcash-denom-table td{height:20px;padding:0 6px}
+  .tcash-actions{
+    display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:stretch;
+  }
+  .tcash-actions .tpage-nav{grid-column:1/-1}
+  .tcash-actions .toperation-spacer{display:none}
+  .tcash-actions .tbtn{width:100%;min-width:0}
+}
+.toperation-spacer{flex:1}
+
+/* ---- 会計画面（C01AA）: 明細＋受取金種の枚数入力。スマホ縦積み・PC2列で
+   スクロールなしに収めるため、金種表の行を詰める ---- */
+.tcheckout-layout{display:flex;flex-direction:column;gap:8px}
+.tcheckout-detail{display:flex;flex-direction:column;gap:8px;min-width:0}
+.tcheckout-received{min-width:0}
+.tcheckout-received .tcounts-table td,.tcheckout-manual .tcounts-table td{height:32px;padding:0 6px}
+.tcheckout-received .tcount-ctrl .ticon-btn,.tcheckout-manual .tcount-ctrl .ticon-btn{
+  width:32px;min-width:32px;height:32px;min-height:32px}
+.tcheckout-received .tcount-ctrl .tfield-input,.tcheckout-manual .tcount-ctrl .tfield-input{
+  min-height:32px;height:32px}
+@media (min-width:900px){
+  .tcheckout-layout{display:grid;grid-template-columns:minmax(340px,5fr) minmax(420px,7fr);
+    gap:12px 16px;align-items:start}
+}
+
+/* ---- 集計・精算（D01AA）: ユーザー1人1画面。スマホ縦積み・PC2列 ---- */
+.tsummary-user-layout{display:flex;flex-direction:column;gap:8px;min-height:0}
+.tsummary-section{min-width:0}
+table.tsummary-compact th,table.tsummary-compact td{height:22px;padding:0 6px}
+.tsummary-compact td.col-summary-label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tsummary-denom{
+  background:#000;border:1px solid var(--line);color:#fff;
+  padding:4px 8px;line-height:1.6;font-variant-numeric:tabular-nums;
+}
+.tsummary-denom-part{display:inline-block;margin-right:14px;white-space:nowrap}
+@media (min-width:900px){
+  .tsummary-user-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+    gap:12px 16px;align-items:start}
+}
+
+/* ---- セット頒布物の構成品選択（C07AB） ---- */
+.tset-components{min-width:0}
+@media (min-width:900px){.tform-stack>.tset-components{grid-column:1/-1}}
+.tset-components-table{
+  height:min(308px,calc(var(--app-height,100dvh)*0.36));
+  overflow:hidden;
+}
+.tset-components-table td{height:44px;overflow:hidden}
+.tset-components-table tr.tset-selected td{background:var(--selected-bg);color:#000}
+.tset-name{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* ---- 短いタップでも凹みを見せる保持（installPressHold、160ms） ---- */
+.tbtn.tbtn-pressed-hold{
+  animation:none;background:var(--blue-pressed);color:#fff;
+  border-top:2px solid #1e3c3c;border-left:2px solid #31556a;
+  border-bottom:2px solid #b7c2d4;border-right:2px solid #fff;
+  box-shadow:inset 1px 1px 0 #373f46,inset -1px -1px 0 #98a4b8;
+}
+.tbtn.tbtn-selected.tbtn-pressed-hold{background:var(--selected-bg);color:#000}
+.tbtn-error.tbtn-pressed-hold{background:#ff403c}
+
+/* ---- 走査（スキャン）遷移: 旧画面を上から下へ書き換える ---- */
+.tscan-wrap{
+  position:relative;flex:1;min-height:0;overflow:hidden;
+  display:flex;flex-direction:column;
+}
+.tscan-content{
+  flex:1;min-height:0;overflow:hidden;
+  display:flex;flex-direction:column;
+}
+.tscan-overlay{
+  position:absolute;inset:0;z-index:200;pointer-events:none;overflow:hidden;
+  background:var(--bg);
+  animation:tscan-reveal 100ms steps(16,end) forwards;
+}
+.tscan-overlay>.tscan-content{height:100%}
+@keyframes tscan-reveal{
+  from{clip-path:inset(0 0 0 0)}
+  to{clip-path:inset(100% 0 0 0)}
+}
+@media (prefers-reduced-motion: reduce){
+  .tscan-overlay{display:none}
+}
+

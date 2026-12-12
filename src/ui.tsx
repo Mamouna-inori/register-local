@@ -1,0 +1,1031 @@
+// 自前UIコンポーネント（E233系TIMSモニタ再現）。MUI/Emotionは使わない。
+// 見た目は tims.css の単色ベベルボタン・スレート地・黒帯で構成する。
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+
+/**
+ * exeの_Blinkは押下ボタン自体の点滅ではない。選択肢を押すと設定ボタン
+ * （次へ/設定）がBlink状態になり、400msタイマーで白⇔青に点滅し続ける。
+ * ここでは互換のため何もしない（点滅は .tbtn-set-blink クラスで付ける）。
+ */
+export function blinkButton(_el: HTMLElement | null) { /* exe挙動に合わせ無効 */ }
+
+/**
+ * 遷移系ボタンの押下挙動: 凹んだ状態を短く見せ、凸に戻ってから遷移する。
+ * 凹み160ms → 戻して80ms後に実行（合計240ms）。遷移待ち中の再押下は無視。
+ * prefers-reduced-motion時は即実行。
+ */
+export function usePressTransition() {
+  const [pressed, setPressed] = useState(false);
+  const timers = useRef<number[]>([]);
+  const busy = useRef(false);
+  useEffect(() => () => { timers.current.forEach((t) => window.clearTimeout(t)); }, []);
+  const run = (fn: () => void) => {
+    if (busy.current) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { fn(); return; }
+    busy.current = true;
+    setPressed(true);
+    timers.current.push(window.setTimeout(() => setPressed(false), 160));
+    timers.current.push(window.setTimeout(() => { busy.current = false; fn(); }, 240));
+  };
+  return { pressed, run };
+}
+
+/** 短いタップでも凹みが見える最低保持時間（遷移系の凹み160msと揃える） */
+export const PRESS_HOLD_MS = 160;
+
+/**
+ * 全ボタン共通の凹み保持: pointerdown で凹みクラスを付け、最低
+ * PRESS_HOLD_MS の間保持してから戻す。操作自体は遅らせず（clickは通常通り）、
+ * 連打時はタイマーを張り直すだけなので妨げない。
+ * 遷移系ボタンは既存の凹み160ms→凸→遷移と重なるため見た目は変わらない。
+ * prefers-reduced-motion 時は何もしない。
+ */
+export function installPressHold(): () => void {
+  const timers = new WeakMap<HTMLElement, number>();
+  const onDown = (e: PointerEvent) => {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const el = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button.tbtn');
+    if (!el || el.disabled) return;
+    el.classList.add('tbtn-pressed-hold');
+    const prev = timers.get(el);
+    if (prev !== undefined) window.clearTimeout(prev);
+    timers.set(el, window.setTimeout(() => {
+      el.classList.remove('tbtn-pressed-hold');
+      timers.delete(el);
+    }, PRESS_HOLD_MS));
+  };
+  document.addEventListener('pointerdown', onDown, true);
+  return () => document.removeEventListener('pointerdown', onDown, true);
+}
+
+/** 走査（スキャン）遷移の所要時間。exeの400ms周期より少し短く、操作を塞がない長さ */
+export const SCAN_MS = 100;
+
+/** 前画面/次画面のページング切替を走査遷移へ知らせるイベント名 */
+const PAGE_SCAN_EVENT = 'tscan-page-change';
+
+/**
+ * 古いディスプレイ風の走査更新: 画面遷移時に旧画面を保持し、
+ * 上から下へクリップを進めて新画面を露出する（stepsで帯状に書き換わる）。
+ * 旧画面は遷移直前のDOMクローンをオーバーレイ表示するだけで、
+ * 新画面の操作は最初から可能（pointer-events:none）。
+ * 高速遷移時はオーバーレイを最新分に差し替えて再開する。
+ * prefers-reduced-motion 時は無効。
+ */
+export function ScanTransition(props: {
+  screenKey: string;
+  children: React.ReactNode;
+}) {
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+  const prevCloneRef = useRef<HTMLElement | null>(null);
+  const overlayCloneRef = useRef<HTMLElement | null>(null);
+  const prevKeyRef = useRef(props.screenKey);
+  const markerRef = useRef('');
+  const lastCaptureRef = useRef(0);
+  const [scanId, setScanId] = useState(0);
+  const [scanning, setScanning] = useState(false);
+
+  const reduced = () =>
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const capture = (force = false) => {
+    const node = contentRef.current;
+    if (!node) return;
+    const now = performance.now();
+    if (!force && now - lastCaptureRef.current < 400) return;
+    lastCaptureRef.current = now;
+    const clone = node.cloneNode(true) as HTMLElement;
+    clone.removeAttribute('id');
+    clone.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
+    clone.setAttribute('aria-hidden', 'true');
+    clone.setAttribute('inert', '');
+    prevCloneRef.current = clone;
+  };
+
+  const startScan = () => {
+    if (reduced() || !prevCloneRef.current) return;
+    overlayCloneRef.current = prevCloneRef.current;
+    setScanning(true);
+    setScanId((id) => id + 1);
+  };
+
+  // screenKey の変化＝画面遷移。描画直後（ペイント前）に旧画面を被せる
+  useLayoutEffect(() => {
+    if (prevKeyRef.current !== props.screenKey) {
+      prevKeyRef.current = props.screenKey;
+      startScan();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.screenKey]);
+
+  // Select置換・入力破棄確認など、screenKey に現れない内部遷移も拾う
+  useEffect(() => {
+    const node = contentRef.current;
+    if (!node) return;
+    const markerOf = () =>
+      node.querySelector('.tselect-screen')
+        ? 'select'
+        : node.querySelector('[data-scan-screen]')
+          ? 'discard'
+          : '';
+    markerRef.current = markerOf();
+    const observer = new MutationObserver(() => {
+      const marker = markerOf();
+      if (marker !== markerRef.current) {
+        markerRef.current = marker;
+        startScan();
+      }
+    });
+    observer.observe(node, { childList: true, subtree: true });
+    return () => observer.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 前画面/次画面のページング切替も画面遷移と同じ走査ラグにする。
+  // 旧ページのクローンは pointerdown/keydown 時の capture(true) で保持済み。
+  // 連打時は最新の旧ページに差し替えて再開するだけなので操作は塞がない。
+  useEffect(() => {
+    const onPageChange = () => startScan();
+    window.addEventListener(PAGE_SCAN_EVENT, onPageChange);
+    return () => window.removeEventListener(PAGE_SCAN_EVENT, onPageChange);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 旧画面クローンを定期更新（遷移直前の状態を保持する）
+  useEffect(() => { capture(); });
+
+  // オーバーレイへ旧画面クローンを差し込み、終了後に外す
+  useLayoutEffect(() => {
+    if (!scanning) return;
+    const overlay = overlayRef.current;
+    const clone = overlayCloneRef.current;
+    if (overlay && clone) {
+      overlay.replaceChildren(clone);
+    }
+    const timer = window.setTimeout(() => setScanning(false), SCAN_MS + 40);
+    return () => window.clearTimeout(timer);
+  }, [scanning, scanId]);
+
+  return (
+    <div
+      className="tscan-wrap"
+      onPointerDownCapture={() => capture(true)}
+      onKeyDownCapture={() => capture(true)}
+    >
+      <div className="tscan-content" ref={contentRef}>
+        {props.children}
+      </div>
+      {scanning && (
+        <>
+          <div key={scanId} className="tscan-overlay" ref={overlayRef} aria-hidden="true" />
+        </>
+      )}
+    </div>
+  );
+}
+
+type Sx = Record<string, unknown>;
+
+const SPACE_KEYS: Record<string, string[]> = {
+  p: ['padding'], px: ['paddingLeft', 'paddingRight'], py: ['paddingTop', 'paddingBottom'],
+  pt: ['paddingTop'], pb: ['paddingBottom'], pl: ['paddingLeft'], pr: ['paddingRight'],
+  m: ['margin'], mx: ['marginLeft', 'marginRight'], my: ['marginTop', 'marginBottom'],
+  mt: ['marginTop'], mb: ['marginBottom'], ml: ['marginLeft'], mr: ['marginRight'],
+  gap: ['gap'], rowGap: ['rowGap'], columnGap: ['columnGap'],
+};
+const COLOR_ALIASES: Record<string, string> = {
+  'text.primary': '#ffffff', 'text.secondary': '#d6d6d9',
+  'error.main': '#ff403c', error: '#ff403c',
+  'warning.main': '#fffb3c', warning: '#fffb3c',
+  'success.main': '#a9fcc3', success: '#a9fcc3',
+  'info.main': '#41fbff', info: '#41fbff',
+  'primary.main': '#41fbff', primary: '#41fbff',
+  'secondary.main': '#41fbff', secondary: '#41fbff',
+  divider: '#98a4b8', inherit: 'inherit',
+};
+
+function resolveResponsive(v: unknown): unknown {
+  if (v && typeof v === 'object' && !Array.isArray(v)) {
+    const o = v as Record<string, unknown>;
+    if ('xs' in o || 'sm' in o || 'md' in o || 'lg' in o) {
+      const w = typeof window !== 'undefined' ? window.innerWidth : 0;
+      if (w >= 1200 && 'lg' in o) return o.lg;
+      if (w >= 900 && 'md' in o) return o.md;
+      if (w >= 600 && 'sm' in o) return o.sm;
+      return o.xs;
+    }
+  }
+  return v;
+}
+
+/** 旧sx指定（余白は8px単位）を通常のstyleへ変換する */
+export function sxToStyle(sx?: Sx): React.CSSProperties {
+  if (!sx) return {};
+  const out: Record<string, unknown> = {};
+  for (const [key, raw] of Object.entries(sx)) {
+    const v = resolveResponsive(raw);
+    if (v === undefined || v === null) continue;
+    if (SPACE_KEYS[key]) {
+      const val = typeof v === 'number' ? v * 8 : v === 'auto' ? 'auto' : v;
+      for (const prop of SPACE_KEYS[key]) out[prop] = val;
+    } else if (key === 'bgcolor' || key === 'backgroundColor' || key === 'color' || key === 'borderColor') {
+      out[key === 'bgcolor' ? 'backgroundColor' : key] =
+        typeof v === 'string' ? (COLOR_ALIASES[v] ?? v) : v;
+    } else if (key === 'fontWeight') {
+      out[key] = 'normal'; // ドット字形に太字が無いため合成太字を避ける
+    } else {
+      out[key] = v;
+    }
+  }
+  return out as React.CSSProperties;
+}
+
+interface CommonProps {
+  sx?: Sx;
+  style?: React.CSSProperties;
+  className?: string;
+  children?: React.ReactNode;
+  [key: string]: unknown;
+}
+
+function mergeStyle(props: CommonProps): React.CSSProperties {
+  return { ...sxToStyle(props.sx), ...(props.style ?? {}) };
+}
+
+export function Box(props: CommonProps & { component?: string }) {
+  const { sx, style, className, children, component, ...rest } = props;
+  const Tag = (component ?? 'div') as React.ElementType;
+  return (
+    <Tag className={className} style={mergeStyle(props)} {...rest}>
+      {children}
+    </Tag>
+  );
+}
+
+export function Stack(
+  props: CommonProps & {
+    direction?: 'row' | 'column';
+    spacing?: number;
+    alignItems?: string;
+    justifyContent?: string;
+    flexWrap?: string;
+  },
+) {
+  const { sx, style, className, children, direction, spacing, alignItems, justifyContent, flexWrap, ...rest } = props;
+  return (
+    <div
+      className={className}
+      style={{
+        display: 'flex',
+        flexDirection: direction ?? 'column',
+        gap: spacing !== undefined ? spacing * 8 : undefined,
+        alignItems, justifyContent, flexWrap: flexWrap as React.CSSProperties['flexWrap'],
+        ...mergeStyle(props),
+      }}
+      {...rest}
+    >
+      {children}
+    </div>
+  );
+}
+
+const VARIANT_SIZE: Record<string, number> = {
+  h4: 32, h5: 32, h6: 16, subtitle1: 16, subtitle2: 16,
+  body1: 16, body2: 16, caption: 16, button: 16,
+};
+
+export function Typography(
+  props: CommonProps & {
+    variant?: string; color?: string; gutterBottom?: boolean;
+    noWrap?: boolean; component?: string;
+  },
+) {
+  const { sx, style, className, children, variant, color, gutterBottom, noWrap, component, ...rest } = props;
+  const Tag = (component ?? 'div') as React.ElementType;
+  return (
+    <Tag
+      className={className}
+      style={{
+        fontSize: VARIANT_SIZE[variant ?? 'body1'] ?? 16,
+        lineHeight: variant === 'h4' || variant === 'h5' ? 1.25 : 1.5,
+        color: color ? (COLOR_ALIASES[color] ?? color) : undefined,
+        marginBottom: gutterBottom ? 8 : undefined,
+        ...(noWrap
+          ? { whiteSpace: 'nowrap' as const, overflow: 'hidden', textOverflow: 'ellipsis' }
+          : {}),
+        ...mergeStyle(props),
+      }}
+      {...rest}
+    >
+      {children}
+    </Tag>
+  );
+}
+
+export function Button(
+  props: CommonProps & {
+    variant?: string; color?: string; size?: string; disabled?: boolean;
+    fullWidth?: boolean; startIcon?: React.ReactNode;
+    onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void; type?: string;
+  },
+) {
+  const { sx, style, className, children, variant: _v, color, size, disabled, fullWidth, startIcon, onClick, type, ...rest } = props;
+  const { pressed, run } = usePressTransition();
+  const immediate = /(tbottom-toggle|tbottom-small|tbtn-immediate)/.test(className ?? '');
+  const cls = [
+    'tbtn',
+    color === 'error' ? 'tbtn-error' : '',
+    size === 'small' ? 'tbtn-small' : size === 'large' ? 'tbtn-large' : '',
+    fullWidth ? 'tbtn-full' : '',
+    pressed ? 'tbtn-pressed' : '',
+    className ?? '',
+  ].join(' ');
+  return (
+    <button
+      type={(type as 'button' | 'submit') ?? 'button'}
+      className={cls}
+      style={mergeStyle(props)}
+      disabled={disabled}
+      onClick={(e) => {
+        blinkButton(e.currentTarget);
+        if (immediate) onClick?.(e);
+        else run(() => onClick?.(e));
+      }}
+      {...rest}
+    >
+      {startIcon}
+      {children}
+    </button>
+  );
+}
+
+export function ButtonBase(props: CommonProps & { onClick?: () => void; disabled?: boolean }) {
+  const { sx, style, className, children, onClick, disabled, ...rest } = props;
+  return (
+    <button
+      type="button"
+      className={['tbtn', className ?? ''].join(' ')}
+      style={mergeStyle(props)}
+      onClick={(e) => { blinkButton(e.currentTarget); onClick?.(); }}
+      disabled={disabled}
+      {...rest}
+    >
+      {children}
+    </button>
+  );
+}
+
+export function IconButton(
+  props: CommonProps & {
+    size?: string; disabled?: boolean; color?: string; transition?: boolean;
+    onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void;
+  },
+) {
+  const { sx, style, className, children, size, disabled, color: _c, transition, onClick, ...rest } = props;
+  const { pressed, run } = usePressTransition();
+  return (
+    <button
+      type="button"
+      className={['tbtn', 'ticon-btn', size === 'small' ? 'tbtn-small' : '', pressed ? 'tbtn-pressed' : '', className ?? ''].join(' ')}
+      style={mergeStyle(props)}
+      disabled={disabled}
+      onClick={(e) => {
+        blinkButton(e.currentTarget);
+        if (transition) run(() => onClick?.(e));
+        else onClick?.(e);
+      }}
+      {...rest}
+    >
+      {children}
+    </button>
+  );
+}
+
+export function Paper(props: CommonProps & { variant?: string }) {
+  const { sx, style, className, children, variant: _v, ...rest } = props;
+  return (
+    <div className={['tpaper', className ?? ''].join(' ')} style={mergeStyle(props)} {...rest}>
+      {children}
+    </div>
+  );
+}
+
+export function Card(props: CommonProps & { variant?: string }) {
+  const { sx, style, className, children, variant: _v, ...rest } = props;
+  return (
+    <div className={['tcard', className ?? ''].join(' ')} style={mergeStyle(props)} {...rest}>
+      {children}
+    </div>
+  );
+}
+
+export function CardActionArea(
+  props: CommonProps & { onClick?: () => void; disabled?: boolean },
+) {
+  const { sx, style, className, children, onClick, disabled, ...rest } = props;
+  return (
+    <button
+      type="button"
+      className={['tcard-action', className ?? ''].join(' ')}
+      style={mergeStyle(props)}
+      onClick={(e) => { blinkButton(e.currentTarget); onClick?.(); }}
+      disabled={disabled}
+      {...rest}
+    >
+      {children}
+    </button>
+  );
+}
+
+export function CardContent(props: CommonProps) {
+  const { sx, style, className, children, ...rest } = props;
+  return (
+    <div className={['tcard-content', className ?? ''].join(' ')} style={mergeStyle(props)} {...rest}>
+      {children}
+    </div>
+  );
+}
+
+export function Alert(
+  props: CommonProps & { severity?: string; action?: React.ReactNode; onClick?: () => void },
+) {
+  const { sx, style, className, children, severity, action, onClick, ...rest } = props;
+  return (
+    <div
+      className={['talert', `talert-${severity ?? 'info'}`, className ?? ''].join(' ')}
+      style={mergeStyle(props)}
+      onClick={onClick}
+      {...rest}
+    >
+      <div className="talert-body">{children}</div>
+      {action}
+    </div>
+  );
+}
+
+/** 画面注記（exe infoLabel: 本文下部・操作段直上、シアン185文字、高さ18、
+ *  「※〜して下さい」形式。黒地帯・罫線は付けず地色に直接置く） */
+export function ScreenNote(props: CommonProps) {
+  const { sx, style, className, children, ...rest } = props;
+  return (
+    <div className={['tscreen-note', className ?? ''].join(' ')} style={mergeStyle(props)} {...rest}>
+      <span aria-hidden="true">※</span>{children}
+    </div>
+  );
+}
+
+export function Divider(props: CommonProps) {
+  const { sx, style, className, ...rest } = props;
+  return <hr className={['tdivider', className ?? ''].join(' ')} style={mergeStyle(props)} {...rest} />;
+}
+
+export function List(props: CommonProps & { dense?: boolean; disablePadding?: boolean }) {
+  const { sx, style, className, children, dense: _d, disablePadding: _p, ...rest } = props;
+  return (
+    <ul className={['tlist', className ?? ''].join(' ')} style={mergeStyle(props)} {...rest}>
+      {children}
+    </ul>
+  );
+}
+
+export function ListItem(
+  props: CommonProps & { secondaryAction?: React.ReactNode; onClick?: () => void },
+) {
+  const { sx, style, className, children, secondaryAction, onClick, ...rest } = props;
+  return (
+    <li
+      className={['tlist-item', className ?? ''].join(' ')}
+      style={mergeStyle(props)}
+      onClick={onClick}
+      {...rest}
+    >
+      {children}
+      {secondaryAction}
+    </li>
+  );
+}
+
+export function ListItemText(
+  props: CommonProps & { primary?: React.ReactNode; secondary?: React.ReactNode },
+) {
+  const { sx, style, className, primary, secondary, ...rest } = props;
+  return (
+    <div className={['tlist-item-main', className ?? ''].join(' ')} style={mergeStyle(props)} {...rest}>
+      <div>{primary}</div>
+      {secondary !== undefined && secondary !== null && secondary !== '' && (
+        <div className="tlist-secondary">{secondary}</div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * トグルボタン（下部帯の消灯防止と同じ挙動）:
+ * ONで黄色地＋凹みベベル＋ON表示、OFFで通常面＋OFF表示。押下で即切替。
+ * 旧Checkbox/SwitchはFormControlLabelのcloneElementが子のchecked/onChangeを
+ * 未指定props（undefined）で上書きし、押しても反応しなかったため廃止した。
+ */
+export function ToggleButton(
+  props: {
+    checked?: boolean; disabled?: boolean; label: React.ReactNode;
+    onChange?: (checked: boolean) => void; className?: string;
+  },
+) {
+  const on = !!props.checked;
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      className={[on ? 'tbtn ttoggle-btn tbtn-selected' : 'tbtn ttoggle-btn', props.className ?? ''].join(' ')}
+      disabled={props.disabled}
+      onClick={() => props.onChange?.(!on)}
+    >
+      <span className="ttoggle-label">{props.label}</span>
+      <span className="ttoggle-state">{on ? 'ON' : 'OFF'}</span>
+    </button>
+  );
+}
+
+/**
+ * 金額テンキー（exe C02AA行先設定のキーボード再現）:
+ * exeは本文下部の全面パネル（11,286・778x99）に48x39キー（ピッチ50）を
+ * 2段並べる（上段=英字＋無し、下段=１〜０＋←↑↓→）。入力中の値欄は
+ * 黄色地。金額用に数字キー＋00＋←（1文字消去）＋クリアへ置き換え、
+ * PC幅はexe同様の1段ストリップ、スマホは7列×2段に折る。
+ * キーは通常ベベルボタン（押下で凹み、ビープはボタン共通処理）。
+ */
+export function AmountKeypad(
+  props: {
+    label: string; value: number; disabled?: boolean;
+    onChange: (value: number) => void;
+  },
+) {
+  const MAX = 99999999; // 8桁まで
+  const append = (digits: string) => {
+    const next = Number(`${props.value || ''}${digits}`);
+    if (next <= MAX) props.onChange(next);
+  };
+  const keys: { text: string; aria: string; act: () => void; cls?: string }[] = [
+    ...['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'].map((d) => ({
+      text: d, aria: d, act: () => append(d),
+    })),
+    { text: '00', aria: '00', act: () => append('00') },
+    {
+      text: '←', aria: '1文字消去',
+      act: () => props.onChange(Math.trunc(props.value / 10)),
+    },
+    { text: 'クリア', aria: 'クリア', act: () => props.onChange(0), cls: 'tkey-clear' },
+  ];
+  return (
+    <div className="tkeypad">
+      <div className="tkeypad-head">
+        <span className="tkeypad-label">{props.label}</span>
+        <span className="tkeypad-value" aria-label={`${props.label} ${props.value}円`}>
+          {props.value.toLocaleString()}円
+        </span>
+      </div>
+      <div className="tkeypad-keys">
+        {keys.map((k) => (
+          <button
+            key={k.text}
+            type="button"
+            className={['tbtn', 'tkey', k.cls ?? ''].join(' ')}
+            aria-label={k.aria}
+            disabled={props.disabled}
+            onClick={k.act}
+          >
+            {k.text}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function FormControl(
+  props: CommonProps & { fullWidth?: boolean; size?: string; disabled?: boolean },
+) {
+  const { sx, style, className, children, fullWidth, size: _s, disabled, ...rest } = props;
+  return (
+    <div
+      className={className}
+      // exeの無効表示は通常表示と同じため、半透明化しない
+      style={{ width: fullWidth ? '100%' : undefined, ...mergeStyle(props) }}
+      data-disabled={disabled || undefined}
+      {...rest}
+    >
+      {children}
+    </div>
+  );
+}
+
+export function InputLabel(props: CommonProps) {
+  const { sx, style, className, children, ...rest } = props;
+  return (
+    <span className={['tfield-label', className ?? ''].join(' ')} style={mergeStyle(props)} {...rest}>
+      {children}
+    </span>
+  );
+}
+
+export function TextField(
+  props: CommonProps & {
+    label?: string; value?: string | number; type?: string; size?: string;
+    variant?: string; error?: boolean; helperText?: string; autoFocus?: boolean;
+    disabled?: boolean; fullWidth?: boolean;
+    inputProps?: Record<string, unknown>;
+    onChange?: (e: React.ChangeEvent<HTMLInputElement>) => void;
+    onKeyDown?: (e: React.KeyboardEvent<HTMLInputElement>) => void;
+  },
+) {
+  const {
+    sx, style, className, label, value, type, size, variant, error, helperText,
+    autoFocus, disabled, fullWidth: _fw, inputProps, onChange, onKeyDown, ...rest
+  } = props;
+  const { style: inputStyle, ...restInputProps } = inputProps ?? {};
+  return (
+    <label
+      className={[
+        'tfield',
+        size === 'small' ? 'tfield-small' : '',
+        variant === 'standard' ? 'tfield-standard' : '',
+        error ? 'tfield-error' : '',
+        className ?? '',
+      ].join(' ')}
+      style={mergeStyle(props)}
+      {...rest}
+    >
+      {label && <span className="tfield-label">{label}</span>}
+      <input
+        className="tfield-input"
+        type={type ?? 'text'}
+        value={value}
+        onChange={onChange}
+        onKeyDown={onKeyDown}
+        autoFocus={autoFocus}
+        disabled={disabled}
+        style={inputStyle as React.CSSProperties}
+        {...restInputProps}
+      />
+      {helperText && <span className="tfield-helper">{helperText}</span>}
+    </label>
+  );
+}
+
+export function MenuItem(props: { value: string; children?: React.ReactNode }) {
+  return <>{props.children}</>;
+}
+
+// Select置換の選択画面が開いている間は、ブラウザの戻るを
+// 「選択画面を閉じて入力画面へ戻る」として消費する。
+// 入力画面（FullScreen）側はこのフラグを見て、同じpopstateで
+// 入力画面ごと閉じてしまわないようにする。
+let openSelectScreens = 0;
+export function isSelectScreenOpen(): boolean {
+  return openSelectScreens > 0;
+}
+let selectScreenSeq = 0;
+
+/** 選択はドロップダウンではなく全画面の選択画面で行う（TIMS方式）。
+ * シェル内（上部帯と下部黒帯の間）に画面コード＋平体タイトル付きで出し、
+ * 選択肢はexeの選択画面同様ベベルボタンの格子、選択中は黄色地凹み。
+ * 開くときに履歴へ1段積み、ブラウザの戻る／戻るボタン／設定のいずれでも
+ * 元の入力画面へ戻る（履歴管理はFullScreenと同じ消費済み印方式）。 */
+export function Select(
+  props: {
+    label?: string; value: string; disabled?: boolean; code?: string;
+    /** 選択画面のタイトル（省略時はlabel。ユーザー選択は全て「ユーザー選択」に統一） */
+    title?: string;
+    onChange?: (e: { target: { value: string } }) => void;
+    children?: React.ReactNode;
+  },
+) {
+  const [open, setOpen] = useState(false);
+  const [pending, setPending] = useState<string | null>(null);
+  const press = usePressTransition();
+  const [pressKey, setPressKey] = useState('');
+  const items = React.Children.toArray(props.children)
+    .filter((c): c is React.ReactElement<{ value: string; children?: React.ReactNode }> =>
+      React.isValidElement(c))
+    .map((c) => ({ value: c.props.value, label: c.props.children }));
+  const current = items.find((i) => i.value === props.value);
+  const pager = usePager(items.length, (w) => (w >= 600 ? 72 : 62), {
+    gap: 8,
+    columns: (w) => (w >= 600 ? 2 : 1),
+    reservedHeight: 24,
+  });
+  const selectIdRef = useRef(0);
+  // ボタンで閉じる場合は履歴を戻さず、自分のエントリに消費済みの印を付ける
+  const closeSelect = () => {
+    const s = window.history.state as { timsId?: number } | null;
+    if (s?.timsId === selectIdRef.current) {
+      window.history.replaceState({ timsConsumed: true }, '');
+    }
+    setOpen(false);
+  };
+  useEffect(() => {
+    if (!open) return;
+    openSelectScreens += 1;
+    // FullScreen側のtimsIdと衝突しないよう負のIDを使う
+    selectIdRef.current = -(++selectScreenSeq);
+    window.history.pushState(
+      { timsScreen: 'SELECT', timsId: selectIdRef.current },
+      '',
+    );
+    const onPop = () => {
+      // ブラウザの戻る = 選択画面だけ閉じて入力画面へ戻る
+      setOpen(false);
+    };
+    window.addEventListener('popstate', onPop);
+    return () => {
+      window.removeEventListener('popstate', onPop);
+      openSelectScreens -= 1;
+    };
+  }, [open ]);
+  if (open) {
+    return (
+      <div className="tselect-screen" role="dialog" aria-label={props.title ?? props.label}>
+        <div className="tselect-title-row">
+          <span className="tselect-code">{props.code ?? 'C07AA'}</span>
+          <span className="ttitle">{props.title ?? props.label ?? '選択'}</span>
+        </div>
+        <div className="tselect-screen-body" ref={pager.ref}>
+          <div className="tselect-grid">
+            {items.slice(pager.start, pager.end).map((i) => {
+              const selected = i.value === (pending ?? props.value);
+              return (
+                <button
+                  key={i.value}
+                  type="button"
+                  className={['tbtn', 'tselect-item', selected ? 'tbtn-selected' : ''].join(' ')}
+                  aria-pressed={selected}
+                  onClick={() => setPending(i.value)}
+                >
+                  {i.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <div className="toperation-row">
+          <button
+            type="button"
+            className={press.pressed && pressKey === 'back' ? 'tbtn tbtn-pressed' : 'tbtn'}
+            onClick={() => { setPressKey('back'); press.run(closeSelect); }}
+          >
+            戻る
+          </button>
+          <PageNav pager={pager} />
+          <span style={{ flex: 1 }} />
+          <button
+            type="button"
+            className={[
+              'tbtn',
+              pending === null ? '' : 'tbtn-set-blink',
+              press.pressed && pressKey === 'set' ? 'tbtn-pressed' : '',
+            ].join(' ')}
+            disabled={pending === null}
+            onClick={() => {
+              setPressKey('set');
+              press.run(() => {
+                closeSelect();
+                if (pending !== null) props.onChange?.({ target: { value: pending } });
+              });
+            }}
+          >
+            設定
+          </button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className={press.pressed ? 'tbtn tselect-btn tbtn-pressed' : 'tbtn tselect-btn'}
+      disabled={props.disabled}
+      onClick={() => press.run(() => { setPending(null); setOpen(true); })}
+    >
+      <span>{current?.label ?? props.value}</span>
+      <span aria-hidden="true">▼</span>
+    </button>
+  );
+}
+
+export function Tooltip(props: { title?: string; children?: React.ReactNode }) {
+  return <span title={props.title}>{props.children}</span>;
+}
+
+export function CircularProgress(props: { size?: number }) {
+  return (
+    <span
+      className="tprogress"
+      role="progressbar"
+      aria-label="読み込み中"
+      style={props.size ? { width: props.size, height: props.size } : undefined}
+    />
+  );
+}
+
+export function Grid(
+  props: CommonProps & {
+    container?: boolean; spacing?: number;
+    size?: number | { xs?: number; sm?: number; md?: number; lg?: number };
+  },
+) {
+  const { sx, style, className, children, container, spacing, size, ...rest } = props;
+  if (container) {
+    return (
+      <div
+        className={['tgrid', className ?? ''].join(' ')}
+        style={{
+          margin: spacing ? -spacing * 4 : undefined,
+          ...mergeStyle(props),
+        }}
+        {...rest}
+      >
+        {React.Children.map(children, (child) =>
+          React.isValidElement(child)
+            ? React.cloneElement(child as React.ReactElement<Record<string, unknown>>, {
+                __gridSpacing: spacing,
+              })
+            : child,
+        )}
+      </div>
+    );
+  }
+  const sizes = typeof size === 'number' ? { xs: size } : (size ?? {});
+  const pct = (n?: number) => (n === undefined ? undefined : `${(n / 12) * 100}%`);
+  const spacingPad = (props as Record<string, unknown>).__gridSpacing as number | undefined;
+  return (
+    <div
+      className={['tgrid-item', className ?? ''].join(' ')}
+      style={
+        {
+          '--xs': pct(sizes.xs) ?? '100%',
+          '--sm': pct(sizes.sm),
+          '--md': pct(sizes.md),
+          '--lg': pct(sizes.lg),
+          padding: spacingPad ? spacingPad * 4 : undefined,
+          ...mergeStyle(props),
+        } as React.CSSProperties
+      }
+      {...rest}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** 旧useMediaQuery相当 */
+export function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia(query).matches,
+  );
+  React.useEffect(() => {
+    const mq = window.matchMedia(query);
+    const onChange = () => setMatches(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [query]);
+  return matches;
+}
+
+// ---- アイコン代替（文字のみ） ----
+function Glyph(props: { text: string; sx?: Sx }) {
+  return <span style={{ lineHeight: 1, ...sxToStyle(props.sx) }} aria-hidden="true">{props.text}</span>;
+}
+export const AddIcon = (p: { sx?: Sx }) => <Glyph text="＋" sx={p.sx} />;
+export const RemoveIcon = (p: { sx?: Sx }) => <Glyph text="−" sx={p.sx} />;
+export const EditIcon = (p: { sx?: Sx }) => <Glyph text="編集" sx={p.sx} />;
+export const PersonAddIcon = (p: { sx?: Sx }) => <Glyph text="＋" sx={p.sx} />;
+export const ArrowBackIcon = (p: { sx?: Sx }) => <Glyph text="←" sx={p.sx} />;
+export const ShoppingCartIcon = (p: { sx?: Sx }) => <Glyph text="カート" sx={p.sx} />;
+export const ManageAccountsIcon = (p: { sx?: Sx }) => <Glyph text="管理" sx={p.sx} />;
+export const ScreenLockPortraitIcon = (p: { sx?: Sx; color?: string }) => (
+  <Glyph text="消灯防止" sx={p.sx} />
+);
+export const VolumeUpIcon = (p: { sx?: Sx }) => <Glyph text="音ON" sx={p.sx} />;
+export const VolumeOffIcon = (p: { sx?: Sx }) => <Glyph text="音OFF" sx={p.sx} />;
+export const DeleteIcon = (p: { sx?: Sx }) => <Glyph text="削除" sx={p.sx} />;
+export const DownloadIcon = (p: { sx?: Sx }) => <Glyph text="↓" sx={p.sx} />;
+
+/**
+ * ページング（exe MainPanel の previousButton/nextButton 105x46 が
+ * 操作段右側 (460,389)/(565,389) に並ぶ方式）。
+ * 一覧はスクロールさせず、表示域の縦幅から1ページの行数を決めて
+ * 「前画面/次画面」で送る。ページ表示は n/m。
+ */
+export interface Pager {
+  ref: React.RefCallback<HTMLDivElement>;
+  page: number;
+  pageCount: number;
+  pageSize: number;
+  start: number;
+  end: number;
+  width: number;
+  height: number;
+  prev: () => void;
+  next: () => void;
+  setPage: (p: number) => void;
+}
+
+export function usePager(
+  count: number,
+  rowHeight: number | ((width: number) => number),
+  opts?: {
+    gap?: number;
+    /** 列数。表示域の横幅から決める場合は関数 */
+    columns?: number | ((width: number) => number);
+    /** 見出し行など、行以外で消費する縦幅 */
+    reservedHeight?: number;
+  },
+): Pager {
+  // callback ref: 条件付きマウントでも実測が始まり、注記・警告の出現で
+  // 一覧域が縮んだ場合もResizeObserverが追随して1ページ行数を減らす
+  const [el, setEl] = useState<HTMLDivElement | null>(null);
+  const ref = React.useCallback((node: HTMLDivElement | null) => setEl(node), []);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const [page, setPageState] = useState(0);
+  useEffect(() => {
+    if (!el) return;
+    const measure = () => {
+      const r = el.getBoundingClientRect();
+      setSize((s) =>
+        Math.abs(s.width - r.width) < 1 && Math.abs(s.height - r.height) < 1
+          ? s
+          : { width: r.width, height: r.height },
+      );
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [el]);
+  const gap = opts?.gap ?? 0;
+  const columns =
+    typeof opts?.columns === 'function'
+      ? Math.max(1, opts.columns(size.width))
+      : Math.max(1, opts?.columns ?? 1);
+  const usable = Math.max(0, size.height - (opts?.reservedHeight ?? 0));
+  const rh = typeof rowHeight === 'function' ? rowHeight(size.width) : rowHeight;
+  // 初回測定前は画面高から概算（測定後に即補正される）
+  const rows =
+    size.height > 0
+      ? Math.max(1, Math.floor((usable + gap) / (rh + gap)))
+      : Math.max(1, Math.floor((window.innerHeight * 0.45) / (rh + gap)));
+  const pageSize = rows * columns;
+  const pageCount = Math.max(1, Math.ceil(count / pageSize));
+  const clamped = Math.min(page, pageCount - 1);
+  useEffect(() => {
+    if (page !== clamped) setPageState(clamped);
+  }, [page, clamped]);
+  return {
+    ref,
+    page: clamped,
+    pageCount,
+    pageSize,
+    start: clamped * pageSize,
+    end: Math.min(count, (clamped + 1) * pageSize),
+    width: size.width,
+    height: size.height,
+    prev: () => setPageState((p) => Math.max(0, p - 1)),
+    next: () => setPageState((p) => Math.min(pageCount - 1, p + 1)),
+    setPage: (p: number) => setPageState(Math.min(Math.max(0, p), pageCount - 1)),
+  };
+}
+
+/** 前画面/次画面ボタン＋ページ表示（操作段に置く。端では無効=通常面のまま）。
+ *  ページが実際に変わる時だけ走査ラグを発火する（端では無効なので発火しない） */
+export function PageNav(props: { pager: Pager }) {
+  const { pager } = props;
+  const go = (move: () => void) => () => {
+    move();
+    window.dispatchEvent(new Event(PAGE_SCAN_EVENT));
+  };
+  return (
+    <span className="tpage-nav">
+      <span className="tpage-indicator" aria-label={`${pager.pageCount}ページ中${pager.page + 1}ページ`}>
+        {pager.page + 1}/{pager.pageCount}
+      </span>
+      <button
+        type="button"
+        className="tbtn tpage-btn"
+        disabled={pager.page <= 0}
+        onClick={go(pager.prev)}
+      >
+        前画面
+      </button>
+      <button
+        type="button"
+        className="tbtn tpage-btn"
+        disabled={pager.page >= pager.pageCount - 1}
+        onClick={go(pager.next)}
+      >
+        次画面
+      </button>
+    </span>
+  );
+}

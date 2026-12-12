@@ -1,0 +1,423 @@
+import {
+  Counts, EventInfo, Item, LedgerEntry, ModeDef, ModeId, UserInfo,
+  builtinModeDefs, isBuiltinMode, normalizeCounts, normalizeItem,
+  stripUndefined, usesSharedCatalog, validateModeName,
+} from './types';
+import {
+  ModeDataset, findPersonRecord, normalizeUser, planSeedMigration,
+  planUserRename, seedUsers, sharedKeyOf, sortUsers,
+} from './users';
+
+/**
+ * ローカル版の保存層（元アプリのクラウド保存層と差し替えたもの）。
+ * 全データを localStorage（WebStorage）に JSON で保存する。
+ * 公開APIは元 store.ts と同じ名前・形を保ち、App 側の差分を最小化する。
+ * 追加API: getModes / addMode / getStorageWarning。
+ */
+export const isDemo =
+  typeof window !== 'undefined' &&
+  new URLSearchParams(window.location.search).get('demo') === '1';
+
+export function newId(): string {
+  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID();
+  return `id-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+const DB_KEY = 'register-local-db-v1';
+const DEMO_KEY = 'register-local-demo-v1';
+
+type Listener = () => void;
+const listeners = new Set<Listener>();
+function notify() { for (const l of listeners) l(); }
+export function subscribeStore(l: Listener): () => void {
+  listeners.add(l);
+  return () => listeners.delete(l);
+}
+
+export interface LocalDb {
+  version: 1;
+  modes: ModeDef[];
+  users: Record<ModeId, Record<string, UserInfo>>;
+  events: Record<ModeId, Record<string, EventInfo>>;
+  items: Record<string, Record<string, Item>>;
+  sharedItems: Record<string, Item>;
+  ledger: Record<string, Record<string, LedgerEntry>>;
+}
+
+function seedRecord(mode: ModeId): Record<string, UserInfo> {
+  return Object.fromEntries(seedUsers(mode).map((u) => [u.id, u]));
+}
+
+export function createSeedDb(): LocalDb {
+  const modes = builtinModeDefs();
+  const users: LocalDb['users'] = {};
+  const events: LocalDb['events'] = {};
+  for (const m of modes) { users[m.id] = seedRecord(m.id); events[m.id] = {}; }
+  return { version: 1, modes, users, events, items: {}, sharedItems: {}, ledger: {} };
+}
+
+function seedSharedItems(now: number): Record<string, Item> {
+  return {
+    'demo-shared-1': { id: 'demo-shared-1', name: '矢切新刊（共有カタログ）', price: 1000, stock: 30, recipient: 'ミチザワ', updatedAt: now, updatedBy: 'ミチザワ' },
+    'demo-shared-2': { id: 'demo-shared-2', name: '矢切既刊（共有カタログ）', price: 500, stock: 20, recipient: 'P', updatedAt: now, updatedBy: 'P' },
+    'demo-shared-3': { id: 'demo-shared-3', name: '委託新刊（まもうな）', price: 800, stock: 10, recipient: 'まもうな', updatedAt: now, updatedBy: 'まもうな' },
+  };
+}
+
+function seedDemoDb(): LocalDb {
+  const now = Date.now();
+  const db = createSeedDb();
+  const evMaku: EventInfo = { id: 'demo-maku-1', name: 'C109（デモ）', date: '2026-12-31', createdAt: now, createdBy: 'まもうな' };
+  const evYakiri: EventInfo = { id: 'demo-yakiri-1', name: 'C109（デモ）', date: '2026-12-31', createdAt: now, createdBy: 'ミチザワ' };
+  const evKansai: EventInfo = { id: 'demo-yakiri-kansai-1', name: '関西イベント（デモ）', date: '2026-12-31', createdAt: now, createdBy: 'ミチザワ' };
+  db.events = { maku: { [evMaku.id]: evMaku }, yakiri: { [evYakiri.id]: evYakiri }, 'yakiri-kansai': { [evKansai.id]: evKansai } };
+  db.items = {
+    [evMaku.id]: {
+      'demo-item-1': { id: 'demo-item-1', name: '新刊「方向幕データベース」', price: 1000, stock: 55, recipient: 'まもうな', updatedAt: now, updatedBy: 'まもうな' },
+      'demo-item-2': { id: 'demo-item-2', name: '既刊', price: 1500, stock: 20, recipient: 'Azusa', updatedAt: now, updatedBy: 'Azusa' },
+      'demo-set-1': { id: 'demo-set-1', name: '新刊＋ステッカーセット', price: 1200, stock: null, recipient: 'まもうな', kind: 'set', components: [{ itemId: 'demo-item-1', qty: 1 }, { itemId: 'demo-item-3', qty: 1 }], updatedAt: now, updatedBy: 'まもうな' },
+      'demo-item-3': { id: 'demo-item-3', name: 'ステッカー', price: 300, stock: null, recipient: 'TS583', updatedAt: now, updatedBy: 'TS583' },
+      'demo-item-4': { id: 'demo-item-4', name: '無料ペーパー', price: 0, stock: 100, recipient: '方向幕量産者', updatedAt: now, updatedBy: '方向幕量産者' },
+    },
+    [evYakiri.id]: {}, [evKansai.id]: {},
+  };
+  db.sharedItems = seedSharedItems(now);
+  db.ledger = {
+    [evMaku.id]: {
+      'demo-entry-1': { id: 'demo-entry-1', type: 'reserve', createdAt: now - 3600_000, actor: 'まもうな', target: 'まもうな', counts: { '1000': 10, '500': 10, '100': 20 }, note: '準備金（デモ）' },
+      'demo-entry-2': { id: 'demo-entry-2', type: 'sale', createdAt: now - 1800_000, actor: 'Azusa', items: [
+        { itemId: 'demo-item-1', name: '新刊「方向幕データベース」', price: 1000, qty: 2, recipient: 'まもうな' },
+        { itemId: 'demo-item-3', name: 'ステッカー', price: 300, qty: 1, recipient: 'TS583' },
+      ], total: 2300, received: { '5000': 1 }, change: { '1000': 2, '500': 1, '100': 2 } },
+    },
+    [evYakiri.id]: {
+      'demo-yakiri-entry-1': { id: 'demo-yakiri-entry-1', type: 'reserve', createdAt: now - 3600_000, actor: 'ミチザワ', target: 'ミチザワ', counts: { '1000': 5, '500': 10, '100': 20 }, note: '準備金（デモ）' },
+      'demo-yakiri-entry-2': { id: 'demo-yakiri-entry-2', type: 'sale', createdAt: now - 1800_000, actor: 'P', items: [
+        { itemId: 'demo-shared-2', name: '矢切既刊（共有カタログ）', price: 500, qty: 2, recipient: 'P' },
+      ], total: 1000, received: { '1000': 1 }, change: {} },
+      'demo-yakiri-entry-3': { id: 'demo-yakiri-entry-3', type: 'sale', createdAt: now - 900_000, actor: 'ミチザワ', items: [
+        { itemId: 'demo-shared-3', name: '委託新刊（まもうな）', price: 800, qty: 2, recipient: 'まもうな' },
+      ], total: 1600, received: { '1000': 2 }, change: { '100': 4 } },
+    },
+    [evKansai.id]: {
+      'demo-kansai-entry-1': { id: 'demo-kansai-entry-1', type: 'reserve', createdAt: now - 3600_000, actor: 'ミチザワ', target: 'ミチザワ', counts: { '1000': 5, '500': 10, '100': 20 }, note: '準備金（デモ）' },
+      'demo-kansai-entry-2': { id: 'demo-kansai-entry-2', type: 'sale', createdAt: now - 900_000, actor: 'ミチザワ', items: [
+        { itemId: 'demo-shared-1', name: '矢切新刊（共有カタログ）', price: 1000, qty: 3, recipient: 'ミチザワ' },
+      ], total: 3000, received: { '5000': 1 }, change: { '1000': 2 } },
+    },
+  };
+  return db;
+}
+
+/** 保存JSONの検証・補完。形が壊れていれば null。初期モード・初期ユーザーの不足は補う */
+export function parseLocalDb(raw: string): LocalDb | null {
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return null; }
+  if (!parsed || typeof parsed !== 'object') return null;
+  const d = parsed as Partial<LocalDb>;
+  if (!Array.isArray(d.modes)) return null;
+  const db: LocalDb = {
+    version: 1,
+    modes: d.modes.filter((m): m is ModeDef => !!m && typeof m.id === 'string' && typeof m.label === 'string'),
+    users: (d.users ?? {}) as LocalDb['users'],
+    events: (d.events ?? {}) as LocalDb['events'],
+    items: (d.items ?? {}) as LocalDb['items'],
+    sharedItems: (d.sharedItems ?? {}) as LocalDb['sharedItems'],
+    ledger: (d.ledger ?? {}) as LocalDb['ledger'],
+  };
+  for (const def of builtinModeDefs().reverse()) {
+    if (!db.modes.some((m) => m.id === def.id)) db.modes.unshift(def);
+  }
+  for (const m of db.modes) {
+    if (!db.users[m.id]) db.users[m.id] = {};
+    if (!db.events[m.id]) db.events[m.id] = {};
+    if (isBuiltinMode(m.id)) {
+      for (const w of planSeedMigration(m.id, Object.values(db.users[m.id]))) {
+        db.users[m.id][w.id] = w;
+      }
+    }
+  }
+  return db;
+}
+
+/** モード追加（純粋関数）。空・重複は error。追加モードはユーザー0人から開始 */
+export function addModeToDb(
+  db: LocalDb, rawName: string, id: string, now: number,
+): { ok: true; mode: ModeDef } | { ok: false; error: string } {
+  const v = validateModeName(rawName, db.modes.map((m) => m.label));
+  if (!v.ok) return v;
+  const mode: ModeDef = { id, label: v.name, createdAt: now };
+  db.modes.push(mode);
+  db.users[id] = {};
+  db.events[id] = {};
+  return { ok: true, mode };
+}
+
+let db: LocalDb | null = null;
+let storageWarning = '';
+export function getStorageWarning(): string { return storageWarning; }
+function storageKey(): string { return isDemo ? DEMO_KEY : DB_KEY; }
+
+function loadDb(): LocalDb {
+  if (db) return db;
+  let raw: string | null = null;
+  try { raw = localStorage.getItem(storageKey()); }
+  catch { storageWarning = '保存領域にアクセスできません'; }
+  if (raw) {
+    const parsed = parseLocalDb(raw);
+    if (parsed) { db = parsed; return db; }
+    // 破損: 元データを退避キーへ残し警告。元キーは最初の書き込みまで上書きしない
+    try { localStorage.setItem(`${storageKey()}-backup`, raw); } catch { /* ignore */ }
+    storageWarning = '保存データが壊れていたため退避しました';
+  }
+  db = isDemo ? seedDemoDb() : createSeedDb();
+  if (!raw) saveDb();
+  return db;
+}
+
+function saveDb() {
+  if (!db) return;
+  try {
+    localStorage.setItem(storageKey(), JSON.stringify(stripUndefined(db)));
+    if (storageWarning.startsWith('保存容量')) storageWarning = '';
+  } catch {
+    storageWarning = '保存容量不足のため保存できません';
+  }
+}
+
+function mutate(fn: (d: LocalDb) => void) {
+  fn(loadDb());
+  saveDb();
+  notify();
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key !== storageKey()) return;
+    db = null;
+    loadDb();
+    notify();
+  });
+}
+
+export function resetDemo() { db = seedDemoDb(); saveDb(); notify(); }
+export function pendingCount(): number { return 0; }
+export function isConnected(): boolean { return true; }
+
+export function getModes(): ModeDef[] { return loadDb().modes; }
+
+export function addMode(rawName: string): { ok: true; mode: ModeDef } | { ok: false; error: string } {
+  const result = addModeToDb(loadDb(), rawName, `mode-${newId()}`, Date.now());
+  if (result.ok) { saveDb(); notify(); }
+  return result;
+}
+
+function allModeIds(): ModeId[] { return loadDb().modes.map((m) => m.id); }
+
+export interface UsersState { users: UserInfo[]; loaded: boolean }
+export interface EventsState { events: EventInfo[]; loaded: boolean }
+export interface EventDataState { items: Item[]; entries: LedgerEntry[]; loaded: boolean }
+
+export function ensureSharedItemsSubscription() { /* ローカル保存のため購読不要 */ }
+export function ensureEventsSubscription(_mode: ModeId) { /* 同上 */ }
+export function ensureUsersSubscription(_mode: ModeId) { /* 同上 */ }
+export function ensureEventDataSubscription(_eventId: string) { /* 同上 */ }
+
+export function getSharedItems(): Item[] {
+  return Object.values(loadDb().sharedItems).map(normalizeItem)
+    .sort((a, b) => a.name.localeCompare(b.name, 'ja'));
+}
+export function writeSharedItem(item: Item) {
+  mutate((d) => { d.sharedItems[item.id] = item; });
+}
+export function getUsers(mode: ModeId): UsersState {
+  const raw = loadDb().users[mode] ?? {};
+  return {
+    users: sortUsers(Object.values(raw).map(normalizeUser).filter((u) => !u.excluded)),
+    loaded: true,
+  };
+}
+export function writeUser(mode: ModeId, user: UserInfo) {
+  mutate((d) => {
+    if (!d.users[mode]) d.users[mode] = {};
+    d.users[mode][user.id] = user;
+  });
+}
+export function getEvents(mode: ModeId): EventsState {
+  const raw = loadDb().events[mode] ?? {};
+  return {
+    events: Object.values(raw).sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt),
+    loaded: true,
+  };
+}
+export function writeEvent(mode: ModeId, event: EventInfo) {
+  mutate((d) => {
+    if (!d.events[mode]) d.events[mode] = {};
+    d.events[mode][event.id] = event;
+  });
+}
+
+const migratedLegacyItems = new Set<string>();
+export function getEventData(eventId: string, mode?: ModeId): EventDataState {
+  const d = loadDb();
+  const shared = mode !== undefined && usesSharedCatalog(mode);
+  const rawItems = d.items[eventId] ?? {};
+  const rawLedger = d.ledger[eventId] ?? {};
+  let items: Item[];
+  if (shared) {
+    const catalog = getSharedItems();
+    const catalogIds = new Set(catalog.map((i) => i.id));
+    const legacyOnly = Object.values(rawItems).map(normalizeItem).filter((i) => !catalogIds.has(i.id));
+    for (const item of legacyOnly) {
+      const migKey = `${eventId}/${item.id}@${item.updatedAt}`;
+      if (!migratedLegacyItems.has(migKey)) {
+        migratedLegacyItems.add(migKey);
+        setTimeout(() => writeSharedItem(item), 0);
+      }
+    }
+    items = [...catalog, ...legacyOnly].sort((a, b) => a.name.localeCompare(b.name, 'ja'));
+  } else {
+    items = Object.values(rawItems).map(normalizeItem).sort((a, b) => a.name.localeCompare(b.name, 'ja'));
+  }
+  return {
+    items,
+    entries: Object.values(rawLedger).sort((a, b) => a.createdAt - b.createdAt),
+    loaded: true,
+  };
+}
+
+export function writeItem(eventId: string, item: Item, mode?: ModeId) {
+  if (mode !== undefined && usesSharedCatalog(mode)) { writeSharedItem(item); return; }
+  mutate((d) => {
+    if (!d.items[eventId]) d.items[eventId] = {};
+    d.items[eventId][item.id] = item;
+  });
+}
+export function writeEntry(eventId: string, entry: LedgerEntry) {
+  mutate((d) => {
+    if (!d.ledger[eventId]) d.ledger[eventId] = {};
+    d.ledger[eventId][entry.id] = entry;
+  });
+}
+export function getItemsOf(eventId: string, mode?: ModeId): Item[] {
+  return getEventData(eventId, mode).items;
+}
+
+export async function renameUser(
+  mode: ModeId, target: UserInfo, newName: string, actor: string,
+): Promise<{ rewritten: number }> {
+  if (target.name === newName) return { rewritten: 0 };
+  const d = loadDb();
+  const datasets: ModeDataset[] = allModeIds().map((m) => {
+    const events = getEvents(m).events;
+    const itemsByEvent: Record<string, Item[]> = {};
+    const entriesByEvent: Record<string, LedgerEntry[]> = {};
+    for (const ev of events) {
+      itemsByEvent[ev.id] = Object.values(d.items[ev.id] ?? {}).map(normalizeItem);
+      entriesByEvent[ev.id] = Object.values(d.ledger[ev.id] ?? {});
+    }
+    return {
+      mode: m,
+      users: Object.values(d.users[m] ?? {}).map(normalizeUser),
+      events, itemsByEvent, entriesByEvent,
+    };
+  });
+  const plan = planUserRename({
+    mode, target, newName, actor, now: Date.now(), datasets,
+    sharedItems: getSharedItems(),
+  });
+  mutate((dd) => {
+    for (const w of plan.userWrites) {
+      if (!dd.users[w.mode]) dd.users[w.mode] = {};
+      dd.users[w.mode][w.user.id] = w.user;
+    }
+    for (const w of plan.eventWrites) {
+      if (!dd.events[w.mode]) dd.events[w.mode] = {};
+      dd.events[w.mode][w.event.id] = w.event;
+    }
+    for (const w of plan.itemWrites) {
+      if (!dd.items[w.eventId]) dd.items[w.eventId] = {};
+      dd.items[w.eventId][w.item.id] = w.item;
+    }
+    for (const item of plan.sharedItemWrites) dd.sharedItems[item.id] = item;
+    for (const w of plan.entryWrites) {
+      if (!dd.ledger[w.eventId]) dd.ledger[w.eventId] = {};
+      dd.ledger[w.eventId][w.entry.id] = w.entry;
+    }
+  });
+  return { rewritten: plan.rewritten };
+}
+
+export async function saveUserWithModes(args: {
+  mode: ModeId; target: UserInfo | null; name: string; modes: ModeId[]; actor: string;
+}): Promise<{ sharedKey?: string }> {
+  const { mode, target, name, modes, actor } = args;
+  const now = Date.now();
+  let sharedKey = target ? sharedKeyOf(mode, target) : undefined;
+  if (target && target.name !== name) await renameUser(mode, target, name, actor);
+  if (!sharedKey && modes.length > 1) sharedKey = `person-${target?.id ?? newId()}`;
+  mutate((d) => {
+    for (const m of d.modes.map((x) => x.id)) {
+      const rawAll = Object.values(d.users[m] ?? {}).map(normalizeUser);
+      const existing = rawAll.filter((u) => !u.excluded);
+      const rec = findPersonRecord(m, rawAll, sharedKey, name);
+      if (modes.includes(m)) {
+        if (rec && !rec.excluded && rec.name === name && rec.sharedKey === sharedKey) continue;
+        const base: UserInfo = rec ?? {
+          id: newId(), name,
+          sortOrder: existing.reduce((mx, u) => Math.max(mx, u.sortOrder), -1) + 1,
+          createdAt: now, updatedAt: now, updatedBy: actor,
+        };
+        const { excluded: _excluded, ...rest } = base;
+        if (!d.users[m]) d.users[m] = {};
+        d.users[m][base.id] = {
+          ...rest, name, ...(sharedKey ? { sharedKey } : {}),
+          updatedAt: now, updatedBy: actor,
+        };
+      } else if (rec && !rec.excluded) {
+        d.users[m][rec.id] = { ...rec, name, excluded: true, updatedAt: now, updatedBy: actor };
+      }
+    }
+  });
+  return { sharedKey };
+}
+
+export function writeTransferPair(args: {
+  fromMode: ModeId; fromEventId: string; fromEventName: string;
+  toMode: ModeId; toEventId: string; toEventName: string;
+  target: string; actor: string; counts: Counts; note?: string;
+}): string {
+  const transferId = newId();
+  const now = Date.now();
+  const counts = normalizeCounts(args.counts);
+  writeEntry(args.fromEventId, {
+    id: `${transferId}-out`, type: 'transfer-out', createdAt: now,
+    actor: args.actor, target: args.target, counts, note: args.note,
+    transferId, counterpartMode: args.toMode,
+    counterpartEventId: args.toEventId, counterpartEventName: args.toEventName,
+  });
+  writeEntry(args.toEventId, {
+    id: `${transferId}-in`, type: 'transfer-in', createdAt: now,
+    actor: args.actor, target: args.target, counts, note: args.note,
+    transferId, counterpartMode: args.fromMode,
+    counterpartEventId: args.fromEventId, counterpartEventName: args.fromEventName,
+  });
+  return transferId;
+}
+
+export function cancelEntry(eventId: string, entry: LedgerEntry, actor: string): boolean {
+  writeEntry(eventId, {
+    id: newId(), type: 'cancel', createdAt: Date.now(), actor, cancelsEntryId: entry.id,
+  });
+  if (entry.transferId && entry.counterpartEventId &&
+      (entry.type === 'transfer-out' || entry.type === 'transfer-in')) {
+    const counterpartEntryId = entry.type === 'transfer-out'
+      ? `${entry.transferId}-in` : `${entry.transferId}-out`;
+    writeEntry(entry.counterpartEventId, {
+      id: newId(), type: 'cancel', createdAt: Date.now(), actor,
+      cancelsEntryId: counterpartEntryId, note: 'モード間受け渡しのペア取消',
+    });
+    return true;
+  }
+  return false;
+}

@@ -1,0 +1,3474 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AddIcon, Alert, AmountKeypad, Box, Button, Card,
+  CardContent, CircularProgress, Divider, EditIcon, FormControl,
+  Grid, IconButton, InputLabel, List, ListItem, ListItemText, ToggleButton,
+  DownloadIcon, MenuItem, Paper, PersonAddIcon, RemoveIcon,
+  PageNav, ScanTransition, ScreenNote, Select, Stack, TextField,
+  installPressHold, isSelectScreenOpen, usePager,
+  Tooltip, Typography, VolumeOffIcon, VolumeUpIcon,
+} from './ui';
+import './tims.css';
+import {
+  Counts,
+  DENOMINATIONS,
+  EventInfo,
+  Item,
+  LedgerEntry,
+  ModeId,
+  SaleLine,
+  UserInfo,
+  addCounts,
+  usesSharedCatalog,
+  countsTotal,
+  emptyCounts,
+  isSetItem,
+  normalizeCounts,
+  yen,
+} from './lib/types';
+import { makeChange, settleAllocation } from './lib/money';
+import {
+  Aggregate, aggregate, buildSaleLine, canAddToCart, ledgerToCsv,
+  orderUsersSelfFirst, remainingStock, settlementProgress, userItemSales,
+} from './lib/ledger';
+import {
+  addMode,
+  cancelEntry,
+  getModes,
+  getStorageWarning,
+  getEventData,
+  getEvents,
+  getItemsOf,
+  getUsers,
+  isDemo,
+  newId,
+  saveUserWithModes,
+  resetDemo,
+  subscribeStore,
+  writeEntry,
+  writeEvent,
+  writeItem,
+  writeTransferPair,
+} from './lib/store';
+import { collectUserNames, membershipModesOf, unionNames, validateUserName } from './lib/users';
+import {
+  UserManageOrigin,
+  resolveUserEditSelection,
+  resolveUserManageClose,
+} from './lib/nav';
+
+const SELECTION_KEY = `register-local-selection-v1${isDemo ? '-demo' : ''}`;
+const SOUND_KEY = 'register-local-sound-v1';
+const BRIGHTNESS_KEY = 'register-local-brightness-v1';
+// exe: 明るさは4→3→2→1→0→4の5段階（HSL輝度+段階/45）。CSS filterで近似
+const BRIGHTNESS_LEVELS = [1, 0.94, 0.89, 0.83, 0.78];
+
+// ---- E233系 TIMS モニタ再現デザイン ----
+// exe逆解析（IL定数・パレット・描画メソッド）と操作動画を参考に、
+// レイアウト・配色・挙動のみを自前実装で再現する（素材・コードの流用なし）。
+// グラデーション・装飾なし。解析メモ: tims-research/exe-analysis.md
+const TIMS = {
+  // exe逆解析値: Monitor.TIMSColorsパレット索引に明るさ既定4（HSL輝度+4/45）を適用した表示色
+  bezel: '#000000',
+  header: '#000000',      // 索引0（黒は明るさ変換なし）
+  bg: '#5b6862',          // 索引229 画面地
+  panel: '#475555',       // 索引228 パネル・表示域（TIMSControl既定）
+  panelDark: '#373f46',   // 索引227
+  panelLight: '#98a4b8',  // 索引253
+  line: '#d6d6d9',        // 索引232 罫線・既定文字
+  lineDim: '#98a4b8',     // 索引253
+  text: '#ffffff',        // 索引215
+  textDim: '#d6d6d9',     // 索引232
+  green: '#a9fcc3',       // 索引195 画面タイトル
+  cyan: '#41fbff',        // 索引185 強調
+  cyanPale: '#aae2ff',    // 索引161
+  yellow: '#fffb3c',      // 索引210 警告・強調
+  red: '#ff403c',         // 索引30 エラー帯
+  blue: '#365e79',        // 索引252 ボタン面（DrawNormal）
+  blueHover: '#365e79',
+  bluePressed: '#31556a', // 索引246
+  blueBorder: '#ffffff',
+  // 立体ベベル（DrawNormal配列: 215/250/217/253/246/227/226）
+  bevelLight: '#ffffff',
+  bevelLight2: '#b7c2d4',
+  bevelDark: '#1e3c3c',
+  bevelDark2: '#31556a',
+  bevelInnerLight: '#98a4b8',
+  bevelInnerDark: '#373f46',
+  selectedBg: '#fff6c3',  // 索引240 選択中（DrawNormalChecked）
+  selectedText: '#000000',// 索引0
+} as const;
+
+// 画面コード（実車 TIMS の画面ID体系に寄せて割り当て）
+const SCREEN_CODES = {
+  menu: 'C00AA',     // 機能一覧（exeの車掌メニュー画面）
+  mode: 'S00AB',     // モード選択（exeの初期選択画面）
+  user: 'D13AA',     // 駅名選択風（ユーザー選択）
+  event: 'D00AA',    // イベント選択
+  register: 'D01AB', // レジ
+  items: 'C07AA',    // 頒布物
+  cash: 'C08AA',     // レジ金
+  history: 'S00AA',  // 履歴
+  summary: 'D01AA',  // 集計・精算
+} as const;
+// タイトルは TIMS 固有文言ではなくレジアプリの用語にする（画面コードのみ残す）
+const SCREEN_TITLES = {
+  menu: 'メニュー',
+  mode: '初期選択',
+  user: 'ユーザー選択',
+  event: 'イベント選択',
+  register: 'レジ',
+  items: '頒布物',
+  cash: 'レジ金',
+  history: '履歴',
+  summary: '集計・精算',
+} as const;
+
+// ---- TIMS 風ビープ音（WebAudio 生成、素材なし） ----
+let audioCtx: AudioContext | null = null;
+function beep(freq = 2900, ms = 100, delayMs = 0) {
+  try {
+    audioCtx ??= new AudioContext();
+    if (audioCtx.state === 'suspended') void audioCtx.resume();
+    const t0 = audioCtx.currentTime + delayMs / 1000;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0.04, t0);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + ms / 1000);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(t0);
+    osc.stop(t0 + ms / 1000 + 0.02);
+  } catch { /* 音が出せない環境では無視 */ }
+}
+function confirmBeep() {
+  // exeのalert音も2900Hzで長め（0.2）
+  beep(2900, 200);
+}
+
+
+// ---- 全画面遷移（TIMS にはモーダルダイアログが無い） ----
+// 設定・入力・確認はすべて画面コード付きの全画面として表示する。
+// ブラウザの戻る操作は history に1段積んで受け、入力途中なら破棄確認画面を出す。
+const CLOSE_LABELS = ['キャンセル', '戻る', '閉じる', 'やめる'];
+
+// 履歴管理の根本方針: 閉じる際に history.back() は呼ばない。
+// back() は非同期トラバーサルで、差し替え遷移（ユーザー管理→編集など）では
+// 後始末の back() と新画面の pushState が競合し、履歴の現在位置が表示中の
+// 画面とずれて、後のキャンセルで余分に1段戻ってページごと離脱していた。
+// 代わりに、閉じた画面の履歴エントリは replaceState で「消費済み」に印を付け、
+// 全画面が開いていない状態でブラウザの戻る/進むが消費済み（または閉じた画面の）
+// エントリに着地したら、自動で1段戻って読み飛ばす。初期エントリ（state=null）
+// では止まるので、アプリ外への離脱は通常のブラウザ挙動どおり。
+let openFullScreens = 0;
+let fullScreenSeq = 0;
+let globalPopSkipInstalled = false;
+function installGlobalPopSkip() {
+  if (globalPopSkipInstalled) return;
+  globalPopSkipInstalled = true;
+  window.addEventListener('popstate', () => {
+    if (openFullScreens > 0) return;
+    const s = window.history.state as
+      | { timsScreen?: string; timsConsumed?: boolean }
+      | null;
+    if (s && (s.timsScreen || s.timsConsumed)) window.history.back();
+  });
+}
+
+function FullScreen(props: {
+  code: string;
+  title: string;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  const [dirty, setDirty] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const stateRef = useRef({ dirty: false, confirmDiscard: false, closed: false });
+  stateRef.current.dirty = dirty;
+  stateRef.current.confirmDiscard = confirmDiscard;
+  const onCloseRef = useRef(props.onClose);
+  onCloseRef.current = props.onClose;
+  const screenIdRef = useRef(0);
+  if (screenIdRef.current === 0) screenIdRef.current = ++fullScreenSeq;
+  // 自分の履歴エントリが現在位置なら「消費済み」に印を付ける（戻らない）
+  const markConsumed = () => {
+    const s = window.history.state as { timsId?: number } | null;
+    if (s?.timsId === screenIdRef.current) {
+      window.history.replaceState({ timsConsumed: true }, '');
+    }
+  };
+
+  useEffect(() => {
+    installGlobalPopSkip();
+    openFullScreens += 1;
+    const entry = { timsScreen: props.code, timsId: screenIdRef.current };
+    window.history.pushState(entry, '');
+    const onPop = () => {
+      if (stateRef.current.closed) return;
+      // Select置換の選択画面が開いている間の戻るは、選択画面だけを閉じて
+      // この入力画面へ戻るためのもの。ここでは閉じない
+      if (isSelectScreenOpen()) return;
+      if (stateRef.current.confirmDiscard) {
+        // 破棄確認中の戻る = 入力画面へ戻る
+        setConfirmDiscard(false);
+        window.history.pushState(entry, '');
+      } else if (stateRef.current.dirty) {
+        setConfirmDiscard(true);
+        window.history.pushState(entry, '');
+      } else {
+        stateRef.current.closed = true;
+        onCloseRef.current();
+      }
+    };
+    window.addEventListener('popstate', onPop);
+    return () => {
+      window.removeEventListener('popstate', onPop);
+      openFullScreens -= 1;
+      // 確定・差し替え等で親が閉じた場合も、自分のエントリに消費済みの印を付ける
+      if (!stateRef.current.closed) {
+        stateRef.current.closed = true;
+        markConsumed();
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ボタン等で閉じる場合は履歴を戻さず、自分のエントリに消費済みの印を付ける
+  const close = () => {
+    if (stateRef.current.closed) return;
+    stateRef.current.closed = true;
+    markConsumed();
+    onCloseRef.current();
+  };
+
+  if (confirmDiscard) {
+    return (
+      <Box data-scan-screen="discard" sx={{ height: '100%', minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+        <ScreenTitleRow code="C07CB" title="入力破棄確認" />
+        <ScreenBody>
+          <Typography>入力途中の内容があります。破棄して戻りますか？</Typography>
+        </ScreenBody>
+        <ScreenActions>
+          <Button onClick={() => setConfirmDiscard(false)}>入力に戻る</Button>
+          <Button color="error" variant="contained" className="tbtn-set-blink" onClick={close}>破棄して戻る</Button>
+        </ScreenActions>
+      </Box>
+    );
+  }
+  return (
+    <Box
+      sx={{ height: '100%', minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}
+      onChangeCapture={() => setDirty(true)}
+      onClickCapture={(e: React.MouseEvent) => {
+        const btn = (e.target as HTMLElement).closest('button');
+        if (!btn) return;
+        // 全画面選択（Select置換）内のボタンは選択画面自身が処理する
+        if (btn.closest('.tselect-screen')) return;
+        const label = (btn.textContent ?? '').trim();
+        if (!CLOSE_LABELS.includes(label) && btn.closest('[data-screen-body]')) {
+          setDirty(true);
+        }
+        if (CLOSE_LABELS.includes(label)) {
+          if (dirty) {
+            e.preventDefault();
+            e.stopPropagation();
+            setConfirmDiscard(true);
+          } else {
+            e.preventDefault();
+            e.stopPropagation();
+            close();
+          }
+        }
+      }}
+    >
+      <ScreenTitleRow code={props.code} title={props.title} />
+      {props.children}
+    </Box>
+  );
+}
+
+export function titleScale(title: string): number {
+  // exeはZoom横2倍。長いタイトルはスマホ幅からはみ出さないよう倍率を落とす
+  return Math.min(2, 19.4 / Math.max(title.length, 1));
+}
+
+function ScreenTitleRow(props: { code: string; title: string }) {
+  return (
+    <Box
+      sx={{
+        flexShrink: 0, display: 'flex', alignItems: 'center', gap: { xs: 1.5, md: 4 },
+        px: { xs: 1.5, md: 3 }, py: 0.25, borderBottom: `1px solid ${TIMS.lineDim}`,
+      }}
+    >
+      <Typography sx={{ fontSize: 16, color: '#ffffff' }}>{props.code}</Typography>
+      <span className="ttitle" style={{ transform: `scaleX(${titleScale(props.title)})` }}>{props.title}</span>
+    </Box>
+  );
+}
+
+function ScreenBody(props: { children: React.ReactNode }) {
+  return (
+    <Box data-screen-body className="tscreen-body">
+      <Box className="tscreen-body-inner">{props.children}</Box>
+    </Box>
+  );
+}
+
+function ScreenActions(props: { children: React.ReactNode }) {
+  // 操作ボタン段（最下部黒帯の上。exeのprevious/nextボタン位置相当）
+  return <Box className="toperation-row">{props.children}</Box>;
+}
+
+function useClock() {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), 250);
+    return () => clearInterval(id);
+  }, []);
+  return now;
+}
+const pad2 = (n: number) => String(n).padStart(2, '0');
+
+interface Selection {
+  mode: ModeId | null;
+  user: string | null;
+  eventId: string | null;
+}
+
+function loadSelection(): Selection {
+  try {
+    const raw = localStorage.getItem(SELECTION_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Selection;
+      if (parsed.mode !== null && !getModes().some((m) => m.id === parsed.mode)) {
+        return { mode: null, user: null, eventId: null };
+      }
+      return parsed;
+    }
+  } catch { /* ignore */ }
+  return { mode: null, user: null, eventId: null };
+}
+
+function useStoreTick() {
+  const [, setTick] = useState(0);
+  useEffect(() => subscribeStore(() => setTick((t) => t + 1)), []);
+}
+
+function useWakeLock(enabled: boolean) {
+  const lockRef = useRef<{ release: () => Promise<void> } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const request = async () => {
+      try {
+        const nav = navigator as Navigator & {
+          wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+        };
+        if (enabled && nav.wakeLock && document.visibilityState === 'visible') {
+          lockRef.current = await nav.wakeLock.request('screen');
+        }
+      } catch { /* 非対応・拒否時は無視 */ }
+    };
+    if (enabled) void request();
+    const onVis = () => {
+      if (!cancelled && enabled && document.visibilityState === 'visible') void request();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onVis);
+      void lockRef.current?.release().catch(() => undefined);
+      lockRef.current = null;
+    };
+  }, [enabled]);
+}
+
+// ---------------- 共通部品 ----------------
+
+function CountsEditor(props: {
+  value: Counts;
+  onChange: (c: Counts) => void;
+  maxCounts?: Counts;
+  label?: string;
+  /** 表示する金種を絞る（お釣り手動指定で在庫のある金種だけ出す等） */
+  denominations?: number[];
+}) {
+  const value = normalizeCounts(props.value);
+  const setCount = (denom: number, n: number) => {
+    const next = { ...value, [String(denom)]: Math.max(0, Math.trunc(n) || 0) };
+    props.onChange(next);
+  };
+  const hasMax = props.maxCounts !== undefined;
+  return (
+    <Box className="tcounts-editor">
+      {props.label && (
+        <Typography variant="subtitle2" sx={{ mb: 0.5 }}>{props.label}</Typography>
+      )}
+      <div className="ttable-wrap">
+        <table className="ttable tcounts-table">
+          <thead>
+            <tr>
+              <th className="num col-denom">金種</th>
+              <th className="ctr col-count-ctrl">枚数</th>
+              {hasMax && <th className="num col-stock">在庫</th>}
+              <th className="num col-amount">金額</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(props.denominations ?? DENOMINATIONS).map((d) => {
+              const count = value[String(d)] || 0;
+              const max = hasMax ? props.maxCounts![String(d)] || 0 : undefined;
+              const over = max !== undefined && count > max;
+              return (
+                <tr key={d} className={over ? 'tover' : undefined}>
+                  <td className="num">{d.toLocaleString()}円</td>
+                  <td className="ctr">
+                    <span className="tcount-ctrl">
+                      <IconButton size="small" aria-label={`${d.toLocaleString()}円を1枚減らす`} onClick={() => setCount(d, count - 1)} disabled={count <= 0}>
+                        <RemoveIcon />
+                      </IconButton>
+                      <TextField
+                        size="small"
+                        variant="standard"
+                        type="number"
+                        value={count}
+                        onChange={(e) => setCount(d, Number(e.target.value))}
+                        inputProps={{ min: 0, inputMode: 'numeric', 'aria-label': `${d.toLocaleString()}円の枚数` }}
+                        error={over}
+                      />
+                      <IconButton size="small" aria-label={`${d.toLocaleString()}円を1枚増やす`} onClick={() => setCount(d, count + 1)}>
+                        <AddIcon />
+                      </IconButton>
+                    </span>
+                  </td>
+                  {hasMax && <td className="num">{max}枚</td>}
+                  <td className="num">{yen(d * count)}</td>
+                </tr>
+              );
+            })}
+            <tr className="ttotal">
+              <td>合計</td>
+              <td />
+              {hasMax && <td />}
+              <td className="num">{yen(countsTotal(value))}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </Box>
+  );
+}
+
+function DenomChips({ counts, large }: { counts: Counts; large?: boolean }) {
+  const c = normalizeCounts(counts);
+  const parts = DENOMINATIONS.filter((d) => (c[String(d)] || 0) !== 0);
+  if (parts.length === 0) return <Typography variant="body2" color="text.secondary">なし</Typography>;
+  return (
+    <div className="ttable-wrap">
+      <table className={large ? 'ttable tchange-table' : 'ttable'}>
+        <thead><tr><th className="num col-denom">金種</th><th className="num col-count">枚数</th><th className="num col-amount">金額</th></tr></thead>
+        <tbody>
+          {parts.map((d) => (
+            <tr key={d}>
+              <td className="num">{d.toLocaleString()}円</td>
+              <td className="num">{c[String(d)]}</td>
+              <td className="num">{yen(d * (c[String(d)] || 0))}</td>
+            </tr>
+          ))}
+          <tr className="ttotal"><td>合計</td><td /><td className="num">{yen(countsTotal(c))}</td></tr>
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function UserSelect(props: {
+  users: string[];
+  value: string;
+  onChange: (u: string) => void;
+  label: string;
+  disabled?: boolean;
+  code?: string;
+}) {
+  return (
+    <FormControl fullWidth disabled={props.disabled}>
+      <InputLabel>{props.label}</InputLabel>
+      <Select code={props.code} label={props.label} title="ユーザー選択" value={props.value} onChange={(e) => props.onChange(e.target.value)}>
+        {(props.users.includes(props.value) ? props.users : [...props.users, props.value]).map((u) => (
+          <MenuItem key={u} value={u}>{u}</MenuItem>
+        ))}
+      </Select>
+    </FormControl>
+  );
+}
+
+const MODE_SHORT: Record<string, string> = {
+  maku: 'まく',
+  yakiri: '統括部',
+  'yakiri-kansai': '関西支部',
+};
+
+function modeLabel(mode: ModeId): string {
+  return getModes().find((m) => m.id === mode)?.label ?? mode;
+}
+function modeShort(mode: ModeId): string {
+  return MODE_SHORT[mode] ?? modeLabel(mode);
+}
+
+function ModeAddScreen(props: {
+  existingLabels: string[];
+  onClose: () => void;
+  /** 成功時は ''、失敗時はエラーメッセージを返す */
+  onSave: (name: string) => string;
+}) {
+  const [name, setName] = useState('');
+  const [error, setError] = useState('');
+  const valid = name.trim() !== '' && !props.existingLabels.includes(name.trim());
+  const save = () => {
+    const err = props.onSave(name);
+    if (err) setError(err);
+  };
+  return (
+    <FullScreen code="S00AB" title="モード追加" onClose={props.onClose}>
+      <ScreenBody>
+        <Stack spacing={1} className="tform-stack">
+          <TextField
+            label="モード名"
+            value={name}
+            onChange={(e) => { setName(e.target.value); setError(''); }}
+            error={error !== '' || (name.trim() !== '' && !valid)}
+            helperText={error || (name.trim() !== '' && !valid ? '既に登録されています' : undefined)}
+            autoFocus
+            onKeyDown={(e) => { if (e.key === 'Enter' && valid) save(); }}
+          />
+        </Stack>
+      </ScreenBody>
+      <ScreenNote>
+        追加したモードはユーザー0人から始まります。イベント・頒布物・台帳はモードごとに独立し、他モードとの受け渡しもできます。
+      </ScreenNote>
+      <ScreenActions>
+        <Button onClick={props.onClose}>キャンセル</Button>
+        <Button
+          variant="contained"
+          className={valid ? 'tbtn-set-blink' : undefined}
+          onClick={save}
+          disabled={!valid}
+        >
+          追加
+        </Button>
+      </ScreenActions>
+    </FullScreen>
+  );
+}
+
+function UserNameScreen(props: {
+  title: string;
+  initialName: string;
+  existingNames: string[];
+  excludeName?: string;
+  /** 現在の所属モード（追加時は現在モードのみ） */
+  initialModes: ModeId[];
+  onClose: () => void;
+  onSave: (name: string, modes: ModeId[]) => Promise<void>;
+}) {
+  const [name, setName] = useState(props.initialName);
+  const [modes, setModes] = useState<ModeId[]>(props.initialModes);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const valid =
+    validateUserName(name, props.existingNames, props.excludeName).ok &&
+    modes.length >= 1;
+  const save = async () => {
+    const v = validateUserName(name, props.existingNames, props.excludeName);
+    if (!v.ok) {
+      setError(v.error);
+      return;
+    }
+    setSaving(true);
+    try {
+      await props.onSave(v.name, modes);
+      props.onClose();
+    } catch {
+      setError('保存に失敗しました。もう一度お試しください');
+      setSaving(false);
+    }
+  };
+  return (
+    <FullScreen code="C07AC" title={props.title} onClose={props.onClose}>
+      <ScreenBody>
+        <Stack spacing={1} className="tform-stack">
+          <TextField
+            label="ユーザー名"
+            value={name}
+            onChange={(e) => { setName(e.target.value); setError(''); }}
+            error={error !== ''}
+            helperText={error || undefined}
+            autoFocus
+            onKeyDown={(e) => { if (e.key === 'Enter') void save(); }}
+          />
+          <Box>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 0.5 }}>
+              所属モード（複数選択可・最低1つ）
+            </Typography>
+            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+              {getModes().map((def) => { const m = def.id; return (
+                <ToggleButton
+                  key={m}
+                  checked={modes.includes(m)}
+                  label={modeShort(m)}
+                  onChange={(on) =>
+                    setModes((prev) =>
+                      on ? [...prev, m] : prev.filter((x) => x !== m),
+                    )
+                  }
+                />
+              ); })}
+            </Stack>
+            {modes.length === 0 && (
+              <Typography variant="body2" sx={{ color: TIMS.red, mt: 0.5 }}>
+                所属モードを1つ以上選択してください
+              </Typography>
+            )}
+          </Box>
+        </Stack>
+      </ScreenBody>
+      {props.excludeName && (
+        <ScreenNote>
+          名前を変更すると、過去の頒布物・台帳内の「{props.excludeName}」の記録も新しい名前に書き換わります。
+          所属から外したモードでも、過去の記録と集計は残ります。
+        </ScreenNote>
+      )}
+      <ScreenActions>
+        <Button onClick={props.onClose} disabled={saving}>キャンセル</Button>
+        <Button variant="contained" className={valid && !saving ? 'tbtn-set-blink' : undefined} onClick={() => void save()} disabled={!valid || saving}>
+          {saving ? '保存中…' : '保存'}
+        </Button>
+      </ScreenActions>
+    </FullScreen>
+  );
+}
+
+function UserManageScreen(props: {
+  mode: ModeId;
+  users: UserInfo[];
+  usersByMode: Record<ModeId, UserInfo[]>;
+  existingNames: string[];
+  onClose: () => void;
+  onAdd: (name: string, modes: ModeId[]) => Promise<void>;
+  onRename: (user: UserInfo, name: string, modes: ModeId[]) => Promise<void>;
+}) {
+  const pager = usePager(props.users.length, 52, { reservedHeight: 25 });
+  const [editing, setEditing] = useState<UserInfo | 'new' | null>(null);
+  const existingNames = props.existingNames;
+  if (editing) {
+    return (
+      <UserNameScreen
+        title="ユーザー編集"
+        initialName={editing === 'new' ? '' : editing.name}
+        existingNames={existingNames}
+        excludeName={editing === 'new' ? undefined : editing.name}
+        initialModes={
+          editing === 'new'
+            ? [props.mode]
+            : membershipModesOf(props.usersByMode, props.mode, editing, Object.keys(props.usersByMode))
+        }
+        onClose={() => setEditing(null)}
+        onSave={(name, modes) =>
+          editing === 'new'
+            ? props.onAdd(name, modes)
+            : props.onRename(editing, name, modes)
+        }
+      />
+    );
+  }
+  return (
+      <FullScreen code="C07AD" title="ユーザー管理" onClose={props.onClose}>
+        <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', p: 1, gap: 1 }}>
+          <div className="ttable-wrap tpaged-list" ref={pager.ref}>
+          <div className="tlist-head"><span style={{ flex: 1 }}>ユーザー</span><span>操作</span></div>
+          <List className="trows-52">
+            {props.users.slice(pager.start, pager.end).map((u) => (
+              <ListItem
+                key={u.id}
+                divider
+                secondaryAction={
+                  <IconButton transition aria-label={`${u.name} の名前を変更`} onClick={() => setEditing(u)}>
+                    <EditIcon />
+                  </IconButton>
+                }
+              >
+                <ListItemText primary={u.name} />
+              </ListItem>
+            ))}
+          </List>
+          </div>
+        </Box>
+        <ScreenNote>
+          台帳の参照を守るため、ユーザーの削除はできません。所属モードは編集画面で変更できます。
+        </ScreenNote>
+        <ScreenActions>
+          <PageNav pager={pager} />
+          <Box sx={{ flex: 1 }} />
+          <Button onClick={props.onClose}>戻る</Button>
+          <Button startIcon={<PersonAddIcon />} onClick={() => setEditing('new')}>
+            ユーザー追加
+          </Button>
+        </ScreenActions>
+      </FullScreen>
+  );
+}
+
+const ENTRY_LABEL: Record<LedgerEntry['type'], string> = {
+  reserve: '準備金',
+  sale: '会計',
+  withdraw: '途中出金',
+  adjust: '調整',
+  cancel: '取消',
+  'transfer-out': 'モード間受け渡し（送出）',
+  'transfer-in': 'モード間受け渡し（受入）',
+};
+
+function entryAmount(e: LedgerEntry): number {
+  if (e.type === 'sale') return e.total ?? 0;
+  if (
+    e.type === 'reserve' || e.type === 'withdraw' ||
+    e.type === 'transfer-out' || e.type === 'transfer-in'
+  ) return countsTotal(e.counts);
+  if (e.type === 'adjust') return e.amount ?? countsTotal(e.deltaCounts);
+  return 0;
+}
+
+function entryDetail(e: LedgerEntry): string {
+  if (e.type === 'sale') {
+    return (e.items ?? []).map((l) =>
+      l.components && l.components.length > 0
+        ? `${l.name}×${l.qty}（${l.components.map((c) => `${c.name}×${c.qty}`).join('・')}）`
+        : `${l.name}×${l.qty}`,
+    ).join('、');
+  }
+  if (e.type === 'cancel') return e.note ?? 'エントリを取り消し';
+  if (e.type === 'transfer-out' || e.type === 'transfer-in') {
+    const counterpart = e.counterpartMode ? modeLabel(e.counterpartMode) : '';
+    const dir = e.type === 'transfer-out' ? 'へ送出' : 'から受入';
+    return `${counterpart}「${e.counterpartEventName ?? ''}」${dir}${e.note ? ` / ${e.note}` : ''}`;
+  }
+  return e.note ?? '';
+}
+
+// ---------------- 全画面群 ----------------
+
+/** 会計確定後にお釣り画面へ渡す結果（確定時点のスナップショット） */
+interface ChangeResult {
+  total: number;
+  receivedTotal: number;
+  changeDue: number;
+  /** 台帳に記録したお釣り金種（提案、または手動指定分） */
+  change: Counts;
+  /** レジ残高＋受取分（実際に渡せる金種の上限） */
+  available: Counts;
+  actor: string;
+}
+
+function CheckoutScreen(props: {
+  lines: SaleLine[];
+  total: number;
+  drawer: Counts;
+  actor: string;
+  onClose: () => void;
+  onConfirm: (sale: LedgerEntry, adjust: LedgerEntry | null, result: ChangeResult) => void;
+}) {
+  const [received, setReceived] = useState<Counts>(emptyCounts());
+  // 受け取った金種を枚数で入力し、その実際の枚数をそのまま記録する
+  // お釣りをちょうど作れない場合のみ、確定前に実際に渡す金種を指定する逃げ道
+  const [manualChange, setManualChange] = useState(false);
+  const [manualChangeCounts, setManualChangeCounts] = useState<Counts>(emptyCounts());
+  const receivedTotal = countsTotal(received);
+  const changeDue = receivedTotal - props.total;
+  const available = useMemo(() => addCounts(props.drawer, received), [props.drawer, received]);
+  const suggestion = useMemo(
+    () => (changeDue >= 0 ? makeChange(changeDue, available) : null),
+    [changeDue, available],
+  );
+  const actualChange = manualChange ? manualChangeCounts : suggestion ?? emptyCounts();
+  const actualTotal = countsTotal(actualChange);
+  const diff = changeDue - actualTotal;
+  const overCounts = DENOMINATIONS.some(
+    (d) => (actualChange[String(d)] || 0) > (available[String(d)] || 0),
+  );
+  const canConfirm =
+    props.lines.length > 0 &&
+    receivedTotal >= props.total &&
+    !overCounts &&
+    (suggestion !== null || manualChange);
+
+  const setReceivedCounts = (counts: Counts) => {
+    setReceived(counts);
+    // 受取金種が変わると渡せる金種も変わるため、手動指定はやり直しにする
+    setManualChange(false);
+    setManualChangeCounts(emptyCounts());
+  };
+
+  const confirm = () => {
+    const sale: LedgerEntry = {
+      id: newId(),
+      type: 'sale',
+      createdAt: Date.now(),
+      actor: props.actor,
+      items: props.lines,
+      total: props.total,
+      received: normalizeCounts(received),
+      change: normalizeCounts(actualChange),
+    };
+    const adjust: LedgerEntry | null =
+      diff !== 0
+        ? {
+            id: newId(),
+            type: 'adjust',
+            createdAt: Date.now(),
+            actor: props.actor,
+            target: props.actor,
+            deltaCounts: {},
+            amount: diff,
+            note: `お釣り差額（本来${yen(changeDue)}・実際${yen(actualTotal)}）`,
+          }
+        : null;
+    props.onConfirm(sale, adjust, {
+      total: props.total,
+      receivedTotal,
+      changeDue,
+      change: normalizeCounts(actualChange),
+      available: normalizeCounts(available),
+      actor: props.actor,
+    });
+  };
+
+  return (
+    <FullScreen code="C01AA" title="会計" onClose={props.onClose}>
+      <ScreenBody>
+        <div className="tcheckout-layout">
+          <div className="tcheckout-detail">
+            <div className="ttable-wrap">
+              <table className="ttable">
+                <thead><tr><th>頒布物</th><th className="num col-price">単価</th><th className="num col-qty">数量</th><th className="num col-amount">金額</th></tr></thead>
+                <tbody>
+                  {props.lines.map((l) => (
+                    <tr key={l.itemId}>
+                      <td>{l.name}</td>
+                      <td className="num">{yen(l.price)}</td>
+                      <td className="num">{l.qty}</td>
+                      <td className="num">{yen(l.price * l.qty)}</td>
+                    </tr>
+                  ))}
+                  <tr className="ttotal"><td>合計</td><td /><td /><td className="num">{yen(props.total)}</td></tr>
+                </tbody>
+              </table>
+            </div>
+            {receivedTotal < props.total ? (
+              <Alert severity="warning">
+                受け取り合計 {yen(receivedTotal)} ／ あと {yen(props.total - receivedTotal)} 足りません
+              </Alert>
+            ) : (
+              <Typography variant="h6">
+                受け取り合計 {yen(receivedTotal)} ／ お釣り {yen(changeDue)}
+                {changeDue === 0 ? '（ちょうど）' : ''}
+              </Typography>
+            )}
+            {receivedTotal >= props.total && suggestion === null && (
+              <>
+                <Alert severity="error">
+                  レジ内の金種ではお釣りをちょうど作れません。実際に渡す金種を手動で指定してください（差額は調整として記録されます）。
+                </Alert>
+                <ToggleButton
+                  checked={manualChange}
+                  label="実際に渡す金種を手動で指定"
+                  className={!manualChange ? 'tbtn-set-blink' : undefined}
+                  onChange={(checked) => {
+                    setManualChange(checked);
+                    if (checked) setManualChangeCounts(emptyCounts());
+                  }}
+                />
+                {manualChange && (
+                  <div className="tcheckout-manual">
+                    <CountsEditor
+                      label="実際に渡すお釣り"
+                      value={manualChangeCounts}
+                      onChange={setManualChangeCounts}
+                      maxCounts={available}
+                      denominations={DENOMINATIONS.filter((d) => (available[String(d)] || 0) > 0)}
+                    />
+                  </div>
+                )}
+                {overCounts && <Alert severity="error">レジ内にない金種が含まれています</Alert>}
+              </>
+            )}
+          </div>
+          <div className="tcheckout-received">
+            <CountsEditor
+              label="受け取った金種"
+              value={received}
+              onChange={setReceivedCounts}
+            />
+          </div>
+        </div>
+      </ScreenBody>
+      {receivedTotal >= props.total && suggestion !== null && (
+        <ScreenNote>確定後にお渡しする金種を表示します。</ScreenNote>
+      )}
+      {manualChange && diff !== 0 && (
+        <ScreenNote>
+          本来のお釣りとの差額 {yen(diff)} は、{props.actor} の調整として記録されます。
+        </ScreenNote>
+      )}
+      <ScreenActions>
+        <Button onClick={props.onClose}>戻る</Button>
+        <Button variant="contained" className={canConfirm ? 'tbtn-set-blink' : undefined} disabled={!canConfirm} onClick={confirm}>
+          会計を確定
+        </Button>
+      </ScreenActions>
+    </FullScreen>
+  );
+}
+
+/**
+ * お釣り表示画面（会計確定後）。
+ * 渡す金種を大きく表示し、実際に渡した金種が記録と違う場合は
+ * ここで手動修正して差額を調整として記録できる。
+ */
+function ChangeScreen(props: {
+  result: ChangeResult;
+  onClose: () => void;
+  onCorrect: (adjust: LedgerEntry) => void;
+}) {
+  const { result } = props;
+  const [manual, setManual] = useState(false);
+  const [actual, setActual] = useState<Counts>(result.change);
+  // 台帳に記録済みのお釣り金種（修正を記録するたびに更新）
+  const [recorded, setRecorded] = useState<Counts>(result.change);
+  const actualTotal = countsTotal(actual);
+  const recordedTotal = countsTotal(recorded);
+  const diff = recordedTotal - actualTotal;
+  const denomDiffers = DENOMINATIONS.some(
+    (d) => (actual[String(d)] || 0) !== (recorded[String(d)] || 0),
+  );
+  const overCounts = DENOMINATIONS.some(
+    (d) => (actual[String(d)] || 0) > (result.available[String(d)] || 0),
+  );
+  const canCorrect = manual && denomDiffers && !overCounts;
+
+  const correct = () => {
+    const deltaCounts: Counts = {};
+    for (const d of DENOMINATIONS) {
+      deltaCounts[String(d)] = (recorded[String(d)] || 0) - (actual[String(d)] || 0);
+    }
+    props.onCorrect({
+      id: newId(),
+      type: 'adjust',
+      createdAt: Date.now(),
+      actor: result.actor,
+      target: result.actor,
+      deltaCounts,
+      amount: diff,
+      note: `お釣り差額（本来${yen(result.changeDue)}・実際${yen(actualTotal)}）`,
+    });
+    setRecorded(normalizeCounts(actual));
+  };
+
+  return (
+    <FullScreen code="C01AB" title="お釣り" onClose={props.onClose}>
+      <ScreenBody>
+        <Stack spacing={1}>
+          <Typography variant="h4" sx={{ color: TIMS.green }}>
+            お釣り {yen(result.changeDue)}
+            {result.changeDue === 0 ? '（ちょうど）' : ''}
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            合計 {yen(result.total)} ／ 受け取り {yen(result.receivedTotal)}
+          </Typography>
+          {result.changeDue === 0 && !manual ? (
+            <Typography variant="body1">お渡しする金種はありません。</Typography>
+          ) : (
+            !manual && <DenomChips counts={recorded} large />
+          )}
+          <ToggleButton
+            checked={manual}
+            label="実際に渡した金種が違う"
+            onChange={(checked) => {
+              setManual(checked);
+              if (checked) setActual(recorded);
+            }}
+          />
+          {manual && (
+            <>
+              <CountsEditor
+                label="実際に渡したお釣り"
+                value={actual}
+                onChange={setActual}
+                maxCounts={result.available}
+              />
+              {overCounts && <Alert severity="error">レジ内にない金種が含まれています</Alert>}
+              <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap sx={{ justifyContent: 'flex-end' }}>
+                <Button variant="contained" disabled={!canCorrect} onClick={correct}>
+                  差額を調整として記録
+                </Button>
+              </Stack>
+            </>
+          )}
+        </Stack>
+      </ScreenBody>
+      {manual && denomDiffers && !overCounts && (
+        <ScreenNote>
+          本来のお釣りとの差額 {yen(result.changeDue - actualTotal)} は、{result.actor} の調整として記録されます。
+        </ScreenNote>
+      )}
+      <ScreenActions>
+        <Button variant="contained" className="tbtn-set-blink" onClick={props.onClose}>
+          次へ
+        </Button>
+      </ScreenActions>
+    </FullScreen>
+  );
+}
+
+function ReserveScreen(props: {
+  users: string[];
+  actor: string;
+  onClose: () => void;
+  onConfirm: (e: LedgerEntry) => void;
+}) {
+  const [target, setTarget] = useState(props.actor);
+  const [counts, setCounts] = useState<Counts>(emptyCounts());
+  const [note, setNote] = useState('');
+  const total = countsTotal(counts);
+  return (
+    <FullScreen code="C07AF" title="予備金追加" onClose={props.onClose}>
+      <ScreenBody>
+        <Stack spacing={1} className="tform-stack">
+          <UserSelect users={props.users} value={target} onChange={setTarget} label="入れた人（対象ユーザー）" code="C07AF" />
+          <CountsEditor label="入れる金種" value={counts} onChange={setCounts} />
+          <TextField label="メモ（任意）" value={note} onChange={(e) => setNote(e.target.value)} />
+        </Stack>
+      </ScreenBody>
+      <ScreenActions>
+        <Button onClick={props.onClose}>キャンセル</Button>
+        <Button
+          variant="contained"
+          className={total > 0 ? 'tbtn-set-blink' : undefined}
+          disabled={total <= 0}
+          onClick={() =>
+            props.onConfirm({
+              id: newId(), type: 'reserve', createdAt: Date.now(), actor: props.actor,
+              target, counts: normalizeCounts(counts), note: note || undefined,
+            })
+          }
+        >
+          {yen(total)} を追加
+        </Button>
+      </ScreenActions>
+    </FullScreen>
+  );
+}
+
+function WithdrawScreen(props: {
+  users: string[];
+  actor: string;
+  drawer: Counts;
+  agg: Aggregate;
+  onClose: () => void;
+  onConfirm: (e: LedgerEntry) => void;
+  /** 集計・精算画面から開く場合の初期値（対象ユーザー固定・提案金種入り） */
+  settlement?: { target: string; counts: Counts };
+}) {
+  const [target, setTarget] = useState(props.settlement?.target ?? props.actor);
+  const [amount, setAmount] = useState(
+    props.settlement ? countsTotal(props.settlement.counts) : 0,
+  );
+  const [manual, setManual] = useState(!!props.settlement);
+  const [manualCounts, setManualCounts] = useState<Counts>(
+    props.settlement ? normalizeCounts(props.settlement.counts) : emptyCounts(),
+  );
+  const [note, setNote] = useState(props.settlement ? '精算支払い' : '');
+  const withdrawable = props.agg.users[target]?.withdrawable ?? 0;
+  const allocation = props.agg.users[target]?.allocation ?? 0;
+  const suggestion = useMemo(
+    () => (amount > 0 ? makeChange(amount, props.drawer) : null),
+    [amount, props.drawer],
+  );
+  const actual = manual ? manualCounts : suggestion ?? emptyCounts();
+  const actualTotal = countsTotal(actual);
+  const overCounts = DENOMINATIONS.some(
+    (d) => (actual[String(d)] || 0) > (props.drawer[String(d)] || 0),
+  );
+  // 精算支払いでは金種差額で配分額より多く渡すこともあるため上限チェックを外し、
+  // 差額は配分残高（未払い／渡し過ぎ）として残す
+  const canConfirm =
+    amount > 0 && (props.settlement || amount <= withdrawable) &&
+    actualTotal === amount && !overCounts &&
+    (suggestion !== null || manual);
+  return (
+    <FullScreen code="C07BA" title="出金記録" onClose={props.onClose}>
+      <ScreenBody>
+        <Stack spacing={1} className="tform-stack">
+          <UserSelect
+            users={props.users}
+            value={target}
+            onChange={setTarget}
+            label={props.settlement ? '配分を渡す人（対象ユーザー）' : '出金する人（対象ユーザー）'}
+            disabled={!!props.settlement}
+            code="C07BA"
+          />
+          {props.settlement && amount !== allocation && (
+            <Alert severity="warning">
+              配分残高 {yen(allocation)} に対して {yen(amount)} を渡します。
+              差額 {yen(Math.abs(amount - allocation))} は
+              {amount < allocation
+                ? '未払いの配分残高として残ります（後で追加で渡せます）。'
+                : '渡し過ぎとして配分残高に残ります（後渡しで調整してください）。'}
+            </Alert>
+          )}
+          <AmountKeypad
+            label={props.settlement ? '渡す額' : '出金額'}
+            value={amount}
+            onChange={(v) => { setAmount(v); setManual(false); }}
+          />
+          {!props.settlement && amount > withdrawable && (
+            <Alert severity="error">出金可能額を超えています</Alert>
+          )}
+          {amount > 0 && (props.settlement || amount <= withdrawable) && suggestion !== null && !manual && (
+            <>
+              <Typography variant="subtitle2">金種の提案</Typography>
+              <DenomChips counts={suggestion} />
+            </>
+          )}
+          {amount > 0 && suggestion === null && !manual && (
+            <Alert severity="error">レジ内の金種ではちょうど作れません。手動で指定してください。</Alert>
+          )}
+          <ToggleButton
+            checked={manual}
+            label="金種を手動で指定"
+            onChange={(checked) => {
+              setManual(checked);
+              if (checked) setManualCounts(suggestion ?? manualCounts);
+            }}
+          />
+          {manual && (
+            <CountsEditor
+              label={props.settlement ? '渡す金種（精算の提案が入っています）' : '出す金種'}
+              value={manualCounts}
+              onChange={(c) => { setManualCounts(c); setAmount(countsTotal(c)); }}
+              maxCounts={props.drawer}
+            />
+          )}
+          {manual && actualTotal !== amount && (
+            <Alert severity="warning">金種の合計（{yen(actualTotal)}）が出金額と一致していません</Alert>
+          )}
+          <TextField label="メモ（任意）" value={note} onChange={(e) => setNote(e.target.value)} />
+        </Stack>
+      </ScreenBody>
+      <ScreenNote>
+        {target} の{props.settlement ? '配分残高' : '出金可能額（準備金＋売上−出金済み＋調整＋モード間受入−送出）'}:{' '}
+        <b>{yen(props.settlement ? allocation : withdrawable)}</b>
+      </ScreenNote>
+      <ScreenActions>
+        <Button onClick={props.onClose}>キャンセル</Button>
+        <Button
+          variant="contained"
+          className={canConfirm ? 'tbtn-set-blink' : undefined}
+          disabled={!canConfirm}
+          onClick={() =>
+            props.onConfirm({
+              id: newId(), type: 'withdraw', createdAt: Date.now(), actor: props.actor,
+              target, counts: normalizeCounts(actual), note: note || undefined,
+            })
+          }
+        >
+          {props.settlement ? `${yen(amount)} の支払いを記録` : `${yen(amount)} を出金`}
+        </Button>
+      </ScreenActions>
+    </FullScreen>
+  );
+}
+
+function AdjustScreen(props: {
+  users: string[];
+  actor: string;
+  drawer: Counts;
+  onClose: () => void;
+  onConfirm: (e: LedgerEntry) => void;
+}) {
+  const [kind, setKind] = useState<'expense' | 'shortage' | 'surplus'>('expense');
+  const [target, setTarget] = useState(props.actor);
+  const [counts, setCounts] = useState<Counts>(emptyCounts());
+  const [amount, setAmount] = useState(0);
+  const [note, setNote] = useState('');
+  const total = countsTotal(counts);
+  const sign = kind === 'surplus' ? 1 : -1;
+  // テンキーで金額を入れると金種表へ提案を反映する（手動編集も可、合計と連動）
+  const applyAmount = (v: number, k: typeof kind) => {
+    setAmount(v);
+    const unlimited: Counts = {};
+    for (const d of DENOMINATIONS) unlimited[String(d)] = 999;
+    const suggestion = makeChange(v, k === 'surplus' ? unlimited : props.drawer);
+    if (suggestion) setCounts(suggestion);
+  };
+  const overCounts =
+    sign < 0 &&
+    DENOMINATIONS.some((d) => (counts[String(d)] || 0) > (props.drawer[String(d)] || 0));
+  const kindLabel = { expense: '経費支出', shortage: '現金不足', surplus: '現金余剰' }[kind];
+  return (
+    <FullScreen code="C07BB" title="過不足調整" onClose={props.onClose}>
+      <ScreenBody>
+        <Stack spacing={1} className="tform-stack">
+          <FormControl fullWidth size="small">
+            <InputLabel>種別</InputLabel>
+            <Select code="C07BB" label="種別" value={kind} onChange={(e) => { const k = e.target.value as typeof kind; setKind(k); applyAmount(amount, k); }}>
+              <MenuItem value="expense">経費支出（レジから出す・負担者の配分が減る）</MenuItem>
+              <MenuItem value="shortage">現金不足（実物が台帳より少ない・負担者の配分が減る）</MenuItem>
+              <MenuItem value="surplus">現金余剰（実物が台帳より多い・対象者の配分が増える）</MenuItem>
+            </Select>
+          </FormControl>
+          <UserSelect users={props.users} value={target} onChange={setTarget} label="負担者／対象ユーザー" code="C07BB" />
+          <AmountKeypad
+            label="調整額"
+            value={amount}
+            onChange={(v) => applyAmount(v, kind)}
+          />
+          {amount !== total && (
+            <Alert severity="error">
+              レジ内の金種では {yen(amount)} をちょうど作れません。下の金種表で実際に動く金種を指定してください。
+            </Alert>
+          )}
+          <CountsEditor
+            label="対象の金種"
+            value={counts}
+            onChange={(c) => { setCounts(c); setAmount(countsTotal(c)); }}
+            maxCounts={sign < 0 ? props.drawer : undefined}
+          />
+          <TextField label="メモ（任意）" value={note} onChange={(e) => setNote(e.target.value)} />
+          {overCounts && <Alert severity="error">レジ内にない金種が含まれています</Alert>}
+        </Stack>
+      </ScreenBody>
+      <ScreenActions>
+        <Button onClick={props.onClose}>キャンセル</Button>
+        <Button
+          variant="contained"
+          className={total > 0 && !overCounts && amount === total ? 'tbtn-set-blink' : undefined}
+          disabled={total <= 0 || overCounts || amount !== total}
+          onClick={() => {
+            const delta: Counts = {};
+            for (const d of DENOMINATIONS) delta[String(d)] = sign * (counts[String(d)] || 0);
+            props.onConfirm({
+              id: newId(), type: 'adjust', createdAt: Date.now(), actor: props.actor,
+              target, deltaCounts: delta, amount: sign * total,
+              note: note ? `${kindLabel}: ${note}` : kindLabel,
+            });
+          }}
+        >
+          調整を記録（{yen(sign * total)}）
+        </Button>
+      </ScreenActions>
+    </FullScreen>
+  );
+}
+
+
+function TransferScreen(props: {
+  users: string[];
+  actor: string;
+  drawer: Counts;
+  agg: Aggregate;
+  fromMode: ModeId;
+  /** 受け渡し先の候補モードと、そのイベント一覧（先頭がデフォルト） */
+  counterparts: { mode: ModeId; events: EventInfo[] }[];
+  onClose: () => void;
+  onConfirm: (
+    target: string,
+    counts: Counts,
+    toMode: ModeId,
+    toEvent: EventInfo,
+    note: string,
+  ) => void;
+  /** 集計・精算画面から開く場合の初期値（対象ユーザー固定・提案金種入り） */
+  settlement?: { target: string; counts: Counts };
+}) {
+  const [target, setTarget] = useState(
+    props.settlement?.target ??
+      (props.users.includes(props.actor) ? props.actor : props.users[0] ?? props.actor),
+  );
+  const [amount, setAmount] = useState(
+    props.settlement ? countsTotal(props.settlement.counts) : 0,
+  );
+  const [manual, setManual] = useState(!!props.settlement);
+  const [manualCounts, setManualCounts] = useState<Counts>(
+    props.settlement ? normalizeCounts(props.settlement.counts) : emptyCounts(),
+  );
+  const [toMode, setToMode] = useState<ModeId>(
+    props.counterparts[0]?.mode ?? props.fromMode,
+  );
+  const counterpart =
+    props.counterparts.find((c) => c.mode === toMode) ?? props.counterparts[0];
+  const counterpartEvents = counterpart?.events ?? [];
+  const [toEventId, setToEventId] = useState(counterpartEvents[0]?.id ?? '');
+  const [note, setNote] = useState(props.settlement ? '精算支払い' : '');
+  const withdrawable = props.agg.users[target]?.withdrawable ?? 0;
+  const allocation = props.agg.users[target]?.allocation ?? 0;
+  const suggestion = useMemo(
+    () => (amount > 0 ? makeChange(amount, props.drawer) : null),
+    [amount, props.drawer],
+  );
+  const actual = manual ? manualCounts : suggestion ?? emptyCounts();
+  const actualTotal = countsTotal(actual);
+  const overCounts = DENOMINATIONS.some(
+    (d) => (actual[String(d)] || 0) > (props.drawer[String(d)] || 0),
+  );
+  const toEvent = counterpartEvents.find((e) => e.id === toEventId) ?? null;
+  // 精算支払いでは金種差額で配分額より多く渡すこともあるため上限チェックを外し、
+  // 差額は配分残高（未払い／渡し過ぎ）として残す
+  const canConfirm =
+    amount > 0 && (props.settlement || amount <= withdrawable) &&
+    actualTotal === amount && !overCounts &&
+    (suggestion !== null || manual) && toEvent !== null && counterpart !== undefined;
+  return (
+    <FullScreen code="C07BF" title="団体間調整" onClose={props.onClose}>
+      <ScreenBody>
+        <Stack spacing={1} className="tform-stack">
+          <FormControl fullWidth size="small">
+            <InputLabel>相手モード</InputLabel>
+            <Select
+              code="C07BF"
+              label="相手モード"
+              value={toMode}
+              onChange={(e) => {
+                const next = e.target.value as ModeId;
+                setToMode(next);
+                const nextEvents =
+                  props.counterparts.find((c) => c.mode === next)?.events ?? [];
+                setToEventId(nextEvents[0]?.id ?? '');
+              }}
+            >
+              {props.counterparts.map((c) => (
+                <MenuItem key={c.mode} value={c.mode}>{modeLabel(c.mode)}</MenuItem>
+              ))}
+            </Select>
+          </FormControl>
+          {counterpartEvents.length === 0 ? (
+            <Alert severity="error">
+              {modeLabel(toMode)}にイベントがまだありません。先にそのモードで
+              イベントを作成してください（受け入れ先が無いため記録できません）。
+            </Alert>
+          ) : (
+            <FormControl fullWidth size="small">
+              <InputLabel>受け入れ先イベント（{modeLabel(toMode)}）</InputLabel>
+              <Select
+                code="C07BF"
+                label={`受け入れ先イベント（${modeLabel(toMode)}）`}
+                value={toEventId}
+                onChange={(e) => setToEventId(e.target.value)}
+              >
+                {counterpartEvents.map((ev) => (
+                  <MenuItem key={ev.id} value={ev.id}>{ev.name}（{ev.date}）</MenuItem>
+                ))}
+              </Select>
+            </FormControl>
+          )}
+          <UserSelect
+            users={props.users}
+            value={target}
+            onChange={setTarget}
+            label="配分を受け取る人（対象ユーザー）"
+            disabled={!!props.settlement}
+            code="C07BF"
+          />
+          {props.settlement && amount !== allocation && (
+            <Alert severity="warning">
+              配分残高 {yen(allocation)} に対して {yen(amount)} を渡します。
+              差額 {yen(Math.abs(amount - allocation))} は
+              {amount < allocation
+                ? '未払いの配分残高としてこのモードに残ります（後で追加で渡せます）。'
+                : '渡し過ぎとして配分残高に残ります（後渡しで調整してください）。'}
+            </Alert>
+          )}
+          <AmountKeypad
+            label="受け渡し額"
+            value={amount}
+            onChange={(v) => { setAmount(v); setManual(false); }}
+          />
+          {!props.settlement && amount > withdrawable && (
+            <Alert severity="error">出金可能額を超えています</Alert>
+          )}
+          {amount > 0 && (props.settlement || amount <= withdrawable) && suggestion !== null && !manual && (
+            <>
+              <Typography variant="subtitle2">金種の提案</Typography>
+              <DenomChips counts={suggestion} />
+            </>
+          )}
+          {amount > 0 && suggestion === null && !manual && (
+            <Alert severity="error">レジ内の金種ではちょうど作れません。手動で指定してください。</Alert>
+          )}
+          <ToggleButton
+            checked={manual}
+            label="金種を手動で指定"
+            onChange={(checked) => {
+              setManual(checked);
+              if (checked) setManualCounts(suggestion ?? manualCounts);
+            }}
+          />
+          {manual && (
+            <CountsEditor
+              label={props.settlement ? '渡す金種（精算の提案が入っています）' : '渡す金種'}
+              value={manualCounts}
+              onChange={(c) => { setManualCounts(c); setAmount(countsTotal(c)); }}
+              maxCounts={props.drawer}
+            />
+          )}
+          {manual && actualTotal !== amount && (
+            <Alert severity="warning">金種の合計（{yen(actualTotal)}）が受け渡し額と一致していません</Alert>
+          )}
+          {overCounts && <Alert severity="error">レジ内にない金種が含まれています</Alert>}
+          <TextField label="メモ（任意）" value={note} onChange={(e) => setNote(e.target.value)} />
+        </Stack>
+      </ScreenBody>
+      <ScreenNote>
+        相手モードのイベントへ現金を渡し、両モードにペアで記録します。
+      </ScreenNote>
+      <ScreenNote>
+        {target} のこのイベントでの{props.settlement ? '配分残高' : '出金可能額（準備金＋売上−出金＋調整＋受入−送出）'}:{' '}
+        <b>{yen(props.settlement ? allocation : withdrawable)}</b>
+      </ScreenNote>
+      <ScreenActions>
+        <Button onClick={props.onClose}>キャンセル</Button>
+        <Button
+          variant="contained"
+          className={canConfirm ? 'tbtn-set-blink' : undefined}
+          disabled={!canConfirm}
+          onClick={() =>
+            toEvent && counterpart &&
+            props.onConfirm(target, normalizeCounts(actual), counterpart.mode, toEvent, note)
+          }
+        >
+          {yen(amount)} を受け渡す
+        </Button>
+      </ScreenActions>
+    </FullScreen>
+  );
+}
+
+function ItemScreen(props: {
+  users: string[];
+  actor: string;
+  initial: Item | null;
+  /** 新規登録時にセットとして作るか（編集時は initial の種別を引き継ぐ） */
+  initialKind?: 'set';
+  /** 構成品候補を含む全頒布物 */
+  items: Item[];
+  onClose: () => void;
+  onSave: (item: Item) => void;
+}) {
+  const isSet = props.initial ? isSetItem(props.initial) : props.initialKind === 'set';
+  const [name, setName] = useState(props.initial?.name ?? '');
+  const [price, setPrice] = useState(props.initial?.price ?? (isSet ? 0 : 1000));
+  const [priceTouched, setPriceTouched] = useState(props.initial !== null);
+  const [unlimited, setUnlimited] = useState(props.initial != null && props.initial.stock == null);
+  const [stock, setStock] = useState(props.initial?.stock ?? 10);
+  const [recipient, setRecipient] = useState(props.initial?.recipient ?? props.actor);
+  const [componentQty, setComponentQty] = useState<Record<string, number>>(() => {
+    const out: Record<string, number> = {};
+    for (const c of props.initial?.components ?? []) out[c.itemId] = c.qty;
+    return out;
+  });
+  // 構成品候補: 単品のみ（入れ子セット不可）。選択済みの保管品も保持のため含める
+  const candidates = props.items.filter(
+    (i) => !isSetItem(i) && i.id !== props.initial?.id &&
+      (!i.archived || (props.initial?.components ?? []).some((c) => c.itemId === i.id)),
+  );
+  const missingComponents = Object.entries(componentQty)
+    .filter(([id, qty]) => qty > 0 && !props.items.some((i) => i.id === id));
+  const selectedComponents = candidates
+    .filter((i) => (componentQty[i.id] ?? 0) > 0)
+    .map((i) => ({ item: i, qty: componentQty[i.id] }));
+  const componentTotal = selectedComponents.reduce(
+    (sum, { item, qty }) => sum + item.price * qty, 0,
+  );
+  const componentPager = usePager(candidates.length, 44, { reservedHeight: 26 });
+  const valid = name.trim().length > 0 && price >= 0 &&
+    (isSet
+      ? selectedComponents.length > 0 && missingComponents.length === 0
+      : unlimited || stock >= 0);
+  const setQty = (item: Item, qty: number) => {
+    const next = { ...componentQty, [item.id]: Math.max(0, Math.min(99, qty)) };
+    setComponentQty(next);
+    // 価格を手で触るまでは構成品合計に追随させる
+    if (!priceTouched) {
+      setPrice(candidates.reduce(
+        (sum, i) => sum + i.price * (next[i.id] ?? 0), 0,
+      ));
+    }
+  };
+  return (
+    <FullScreen code="C07AB" title="頒布物管理" onClose={props.onClose}>
+      <ScreenBody>
+        <Stack spacing={1} className="tform-stack">
+          <TextField label={isSet ? 'セット名称' : '名称'} value={name} onChange={(e) => setName(e.target.value)} />
+          <TextField
+            label={isSet ? 'セット価格（円）' : '価格（円）'} type="number" value={price}
+            onChange={(e) => {
+              setPriceTouched(true);
+              setPrice(Math.max(0, Math.trunc(Number(e.target.value)) || 0));
+            }}
+            inputProps={{ min: 0, inputMode: 'numeric' }}
+          />
+          {isSet ? (
+            <div className="tset-components">
+              <Typography variant="subtitle2" gutterBottom>
+                構成品（単品頒布物×数量）
+                {selectedComponents.length > 0 &&
+                  `　構成品合計 ${yen(componentTotal)}`}
+              </Typography>
+              <div
+                className="ttable-wrap tset-components-table"
+                ref={componentPager.ref}
+              >
+                <table className="ttable">
+                  <thead>
+                    <tr>
+                      <th>頒布物</th>
+                      <th className="num col-price">単価</th>
+                      <th className="ctr col-count-ctrl">数量</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {candidates.slice(componentPager.start, componentPager.end).map((item) => {
+                      const qty = componentQty[item.id] ?? 0;
+                      return (
+                        <tr key={item.id} className={qty > 0 ? 'tset-selected' : undefined}>
+                          <td>
+                            <span className="tset-name">{item.name}{item.archived ? '（保管中）' : ''}</span>
+                          </td>
+                          <td className="num">{yen(item.price)}</td>
+                          <td className="ctr">
+                            <span className="tcount-ctrl">
+                              <IconButton
+                                size="small" aria-label={`${item.name}の構成数量を減らす`}
+                                onClick={() => setQty(item, qty - 1)}
+                              >
+                                <RemoveIcon />
+                              </IconButton>
+                              <Typography component="span" sx={{ minWidth: 28, textAlign: 'center' }}>{qty}</Typography>
+                              <IconButton
+                                size="small" aria-label={`${item.name}の構成数量を増やす`}
+                                onClick={() => setQty(item, qty + 1)}
+                              >
+                                <AddIcon />
+                              </IconButton>
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {candidates.length === 0 && (
+                      <tr><td colSpan={3}>構成品にできる単品頒布物がありません。先に単品を登録してください。</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              <Box className="toperation-row" sx={{ px: 0 }}>
+                <PageNav pager={componentPager} />
+              </Box>
+              {missingComponents.length > 0 && (
+                <Alert severity="error">
+                  構成品が見つかりません（{missingComponents.length}件）。保存するには、見つからない構成品を取り除いてください。
+                  <Button
+                    size="small"
+                    className="tbtn-immediate"
+                    onClick={() => {
+                      const next = { ...componentQty };
+                      for (const [id] of missingComponents) delete next[id];
+                      setComponentQty(next);
+                    }}
+                  >
+                    見つからない構成品を取り除く
+                  </Button>
+                </Alert>
+              )}
+            </div>
+          ) : (
+            <>
+              <ToggleButton checked={unlimited} label="在庫無制限" onChange={setUnlimited} />
+              {!unlimited && (
+                <TextField
+                  label="在庫数（初期在庫）" type="number" value={stock}
+                  onChange={(e) => setStock(Math.max(0, Math.trunc(Number(e.target.value)) || 0))}
+                  inputProps={{ min: 0, inputMode: 'numeric' }}
+                />
+              )}
+            </>
+          )}
+          <UserSelect
+            users={props.users} value={recipient} onChange={setRecipient}
+            label={isSet ? 'セット受取人（構成品価格が全て0円の場合）' : '売上を受け取る人'}
+            code="C07AB"
+          />
+        </Stack>
+      </ScreenBody>
+      {isSet ? (
+        <ScreenNote>
+          セット在庫は構成品の残在庫から算出し、販売で構成品在庫が減ります。売上は構成品価格比で各受取人へ按分されます。
+        </ScreenNote>
+      ) : props.initial ? (
+        <ScreenNote>価格・受取人の変更は過去の売上には遡及しません。</ScreenNote>
+      ) : null}
+      <ScreenActions>
+        <Button onClick={props.onClose}>キャンセル</Button>
+        <Button
+          variant="contained"
+          className={valid ? 'tbtn-set-blink' : undefined}
+          disabled={!valid}
+          onClick={() =>
+            props.onSave({
+              id: props.initial?.id ?? newId(),
+              name: name.trim(),
+              price,
+              stock: isSet || unlimited ? null : stock,
+              recipient,
+              ...(isSet
+                ? {
+                    kind: 'set' as const,
+                    components: selectedComponents.map(({ item, qty }) => ({
+                      itemId: item.id, qty,
+                    })),
+                  }
+                : {}),
+              archived: props.initial?.archived ?? false,
+              updatedAt: Date.now(),
+              updatedBy: props.actor,
+            })
+          }
+        >
+          保存
+        </Button>
+      </ScreenActions>
+    </FullScreen>
+  );
+}
+
+function EventScreen(props: {
+  events: EventInfo[];
+  sharedCatalog: boolean;
+  onClose: () => void;
+  onCreate: (name: string, date: string, copyFromId: string | null) => void;
+}) {
+  const today = new Date().toISOString().slice(0, 10);
+  const [name, setName] = useState('');
+  const [date, setDate] = useState(today);
+  const [copyFrom, setCopyFrom] = useState<string>('');
+  const copyData = copyFrom ? getEventData(copyFrom) : null;
+  const copySourceItems = copyFrom ? getItemsOf(copyFrom) : [];
+  const copyReferencedIds = new Set(
+    copySourceItems.filter((i) => !i.archived && isSetItem(i))
+      .flatMap((i) => (i.components ?? []).map((c) => c.itemId)),
+  );
+  const copyCount = copySourceItems.filter(
+    (i) => !i.archived || copyReferencedIds.has(i.id),
+  ).length;
+  const copyLoading = copyFrom !== '' && copyData !== null && !copyData.loaded;
+  return (
+    <FullScreen code="C07AE" title="イベントを作成" onClose={props.onClose}>
+      <ScreenBody>
+        <Stack spacing={1} className="tform-stack">
+          <TextField label="イベント名（例: C109）" value={name} onChange={(e) => setName(e.target.value)} />
+          <TextField label="日付" type="date" value={date} onChange={(e) => setDate(e.target.value)} InputLabelProps={{ shrink: true }} />
+          {props.sharedCatalog ? null : (
+          <FormControl fullWidth size="small">
+            <InputLabel>頒布物をコピーする元イベント（任意）</InputLabel>
+            <Select
+              code="C07AE"
+              label="頒布物をコピーする元イベント（任意）"
+              value={copyFrom}
+              onChange={(e) => setCopyFrom(e.target.value)}
+            >
+              <MenuItem value="">コピーしない</MenuItem>
+              {props.events.map((ev) => (
+                <MenuItem key={ev.id} value={ev.id}>{ev.name}（{ev.date}）</MenuItem>
+              ))}
+            </Select>
+          </FormControl>
+          )}
+        </Stack>
+      </ScreenBody>
+      {props.sharedCatalog ? (
+        <ScreenNote>
+          頒布物一覧は統括部と関西支部で共通（共有カタログ）のため、
+          イベント作成時のコピーは不要です。在庫の残数はこのイベントの
+          売上から別々に計算されます。
+        </ScreenNote>
+      ) : copyFrom ? (
+        <ScreenNote>
+          {copyLoading ? '頒布物を読み込み中…' : `${copyCount}件の頒布物をコピーします（在庫数は登録値のまま）。`}
+        </ScreenNote>
+      ) : null}
+      <ScreenActions>
+        <Button onClick={props.onClose}>キャンセル</Button>
+        <Button
+          variant="contained"
+          className={name.trim() && date && !copyLoading ? 'tbtn-set-blink' : undefined}
+          disabled={!name.trim() || !date || copyLoading}
+          onClick={() => props.onCreate(name.trim(), date, copyFrom || null)}
+        >
+          作成
+        </Button>
+      </ScreenActions>
+    </FullScreen>
+  );
+}
+
+// ---------------- 本体 ----------------
+
+type SetupStep = 'mode' | 'user' | 'event' | null;
+type TabId = 'menu' | 'register' | 'items' | 'cash' | 'history' | 'summary';
+
+export default function App() {
+  useStoreTick();
+  // シェル高さはvisualViewport実測に固定する。100dvhだけだとAndroidの
+  // スタンドアロンPWAでナビバー分まで含み、下部黒帯が画面下にはみ出す。
+  // 注記・警告の有無で全体高さが変わらないよう、本文域だけが縮む構造にする。
+  useEffect(() => {
+    const vv = window.visualViewport;
+    const apply = () => {
+      const h = vv ? vv.height : window.innerHeight;
+      document.documentElement.style.setProperty('--app-height', `${h}px`);
+    };
+    apply();
+    vv?.addEventListener('resize', apply);
+    window.addEventListener('resize', apply);
+    window.addEventListener('orientationchange', apply);
+    return () => {
+      vv?.removeEventListener('resize', apply);
+      window.removeEventListener('resize', apply);
+      window.removeEventListener('orientationchange', apply);
+    };
+  }, []);
+  const [soundOn, setSoundOn] = useState(() => {
+    try {
+      const saved = localStorage.getItem(SOUND_KEY);
+      if (saved !== null) return saved === '1';
+    } catch { /* ignore */ }
+    return true;
+  });
+  const [brightnessIdx, setBrightnessIdx] = useState(() => {
+    try {
+      const v = Number(localStorage.getItem(BRIGHTNESS_KEY));
+      if (v >= 0 && v < BRIGHTNESS_LEVELS.length) return v;
+    } catch { /* ignore */ }
+    return 0;
+  });
+  const [selection, setSelectionState] = useState<Selection>(loadSelection);
+  const [setupStep, setSetupStep] = useState<SetupStep>(null);
+  // メニュー画面から選択画面へ入った場合、「戻る」でメニューへ戻る
+  const [setupFromMenu, setSetupFromMenu] = useState(false);
+  // メニューの「イベント選択」から入った場合はイベント確定でメニューへ戻る
+  const [setupEventOnly, setSetupEventOnly] = useState(false);
+  // 選択画面はタップで選択状態（淡黄色）になり、下部帯の「次へ」で確定する（exe挙動）
+  const [pendingMode, setPendingMode] = useState<ModeId | null>(null);
+  const [pendingUser, setPendingUser] = useState<string | null>(null);
+  const [pendingEvent, setPendingEvent] = useState<string | null>(null);
+  const [tab, setTab] = useState<TabId>('menu');
+  const [cart, setCart] = useState<Record<string, number>>({});
+  const [notice, setNotice] = useState('');
+  const [wakeLock, setWakeLock] = useState(false);
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
+  // 会計確定後のお釣り表示画面（確定時点のスナップショット）
+  const [changeResult, setChangeResult] = useState<ChangeResult | null>(null);
+  const [reserveOpen, setReserveOpen] = useState(false);
+  const [withdrawOpen, setWithdrawOpen] = useState(false);
+  const [adjustOpen, setAdjustOpen] = useState(false);
+  const [transferOpen, setTransferOpen] = useState(false);
+  // 集計・集計・精算画面からの配分支払い（本人へ出金／他モードへ受け渡し）
+  const [settlementPay, setSettlementPay] = useState<{
+    user: string;
+    counts: Counts;
+    method: 'withdraw' | 'transfer';
+  } | null>(null);
+  const [itemScreen, setItemScreen] = useState<Item | 'new' | 'new-set' | null>(null);
+  const [eventScreenOpen, setEventScreenOpen] = useState(false);
+  const [cancelTarget, setCancelTarget] = useState<LedgerEntry | null>(null);
+  const [userManageOpen, setUserManageOpen] = useState(false);
+  // ユーザー管理の戻り先は開いた画面で決める（下地の状態に暗黙依存しない）
+  const [userManageOrigin, setUserManageOrigin] =
+    useState<UserManageOrigin>('menu');
+  const [userNameScreen, setUserNameScreen] = useState<{
+    target: UserInfo | null;
+    selectAfter: boolean;
+  } | null>(null);
+  const [showArchived, setShowArchived] = useState(false);
+  const [modeAddOpen, setModeAddOpen] = useState(false);
+
+  useWakeLock(wakeLock);
+
+  // 結果表示は画面内の帯で伝える（浮遊要素は使わない）。数秒で自動消去
+  useEffect(() => {
+    if (notice === '') return;
+    const id = setTimeout(() => setNotice(''), 4000);
+    return () => clearTimeout(id);
+  }, [notice]);
+
+  const { mode } = selection;
+  const now = useClock();
+
+  const cycleBrightness = () => {
+    const next = (brightnessIdx + 1) % BRIGHTNESS_LEVELS.length;
+    setBrightnessIdx(next);
+    try { localStorage.setItem(BRIGHTNESS_KEY, String(next)); } catch { /* ignore */ }
+  };
+  // exe挙動: 遷移ボタン自体は点滅せず即遷移。点滅するのは選択時の「次へ/設定」のみ
+  const blinkThen = (fn: () => void) => { fn(); };
+
+  const toggleSound = () => {
+    const next = !soundOn;
+    setSoundOn(next);
+    try { localStorage.setItem(SOUND_KEY, next ? '1' : '0'); } catch { /* ignore */ }
+    if (next) beep();
+  };
+
+  // ボタン押下で TIMS 風ビープ（タッチパネルの操作音）
+  useEffect(() => {
+    if (!soundOn) return;
+    const onDown = (e: PointerEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el?.closest('button, [role="button"]')) beep();
+    };
+    document.addEventListener('pointerdown', onDown, true);
+    return () => document.removeEventListener('pointerdown', onDown, true);
+  }, [soundOn]);
+
+  // 短いタップでも凹みが最低160ms見えるように（操作は遅らせない）
+  useEffect(() => installPressHold(), []);
+
+  const setSelection = (next: Selection) => {
+    setSelectionState(next);
+    try {
+      localStorage.setItem(SELECTION_KEY, JSON.stringify(next));
+    } catch { /* ignore */ }
+  };
+
+  const { user, eventId } = selection;
+  // 全モードを購読しておく（モード選択画面のユーザー表示と初期化のため）
+  const modesList = getModes();
+  const modeIds = modesList.map((m) => m.id);
+  const usersByMode: Record<ModeId, ReturnType<typeof getUsers>> =
+    Object.fromEntries(modeIds.map((m) => [m, getUsers(m)]));
+  const usersState = mode ? usersByMode[mode] : { users: [], loaded: false };
+  const savedUserNames = usersState.users.map((u) => u.name);
+  const isYakiri = mode !== null && usesSharedCatalog(mode);
+  // 受け渡し・未受け渡し残高の対象は自モード以外の全モード。
+  // 矢切ペアの相手支部を先頭に置き、従来のデフォルトを保つ
+  const otherModes: ModeId[] = mode
+    ? modeIds.filter((m) => m !== mode).sort(
+        (a, b) =>
+          Number(usesSharedCatalog(mode) && usesSharedCatalog(b)) -
+          Number(usesSharedCatalog(mode) && usesSharedCatalog(a)),
+      )
+    : [];
+  // ユーザー名の重複判定は全モード∪で行う
+  // （台帳・共有カタログは名前文字列参照のため、モードを跨いだ同名は混線する）
+  const allSavedNames = unionNames(
+    ...modeIds.map((m) => usersByMode[m].users.map((u) => u.name)),
+  );
+  const eventsState = mode ? getEvents(mode) : { events: [], loaded: false };
+  const currentEvent = eventsState.events.find((e) => e.id === eventId) ?? null;
+  const eventData = eventId
+    ? getEventData(eventId, mode ?? undefined)
+    : { items: [], entries: [], loaded: false };
+  // 他モードのイベント別配分（未受け渡し残高の可視化用）
+  const otherModeAggregates = otherModes.map((m) => {
+    const savedNames = usersByMode[m].users.map((u) => u.name);
+    const aggregates = getEvents(m).events
+      .filter((e) => !e.archived)
+      .map((ev) => {
+        const data = getEventData(ev.id, m);
+        const names = collectUserNames(savedNames, data.items, data.entries);
+        return { event: ev, agg: aggregate(data.entries, names) };
+      });
+    return { mode: m, aggregates, latest: aggregates[0] ?? null };
+  });
+  // 集計・精算・各種選択肢は「保存済みユーザー ∪ 台帳/頒布物に現れる名前」で行い、
+  // 改名伝播漏れや旧名エントリがあっても金額が消えないようにする
+  const users = collectUserNames(savedUserNames, eventData.items, eventData.entries);
+  const dialogUsers = user && !users.includes(user) ? [...users, user] : users;
+  // 頒布物の受取人は、矢切では両支部∪（委託頒布の共有ユーザー含む）、
+  // maku では自モードのユーザーから選べる
+  const recipientUsers = isYakiri
+    ? unionNames(
+        (usersByMode.yakiri?.users ?? []).map((u) => u.name),
+        (usersByMode['yakiri-kansai']?.users ?? []).map((u) => u.name),
+        dialogUsers,
+      )
+    : dialogUsers;
+  // 受け渡しの対象ユーザーは全モード∪から選べる
+  const transferUsers = unionNames(allSavedNames, dialogUsers);
+  const transferCounterparts = otherModeAggregates.map(({ mode: m, aggregates }) => ({
+    mode: m,
+    events: aggregates.map((a) => a.event),
+  }));
+
+  // 他端末で自分が改名されていたら、保存済み選択を新名へ追随させる
+  useEffect(() => {
+    if (!mode || !user || !usersState.loaded) return;
+    if (savedUserNames.includes(user)) return;
+    const renamed = usersState.users.find((u) => (u.previousNames ?? []).includes(user));
+    if (renamed) {
+      setSelection({ mode, user: renamed.name, eventId });
+      setNotice(`ユーザー名が「${renamed.name}」に変更されました`);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, user, eventId, usersState.loaded, JSON.stringify(usersState.users)]);
+  const agg = useMemo(
+    () => aggregate(eventData.entries, users),
+    // eventData は毎レンダー新しい参照になるため entries の中身で判定する
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [JSON.stringify(eventData.entries), users.join(',')],
+  );
+
+  // 一覧ページング（exe前画面/次画面。スクロールさせず縦幅で1ページ行数を決める）
+  const setupModePager = usePager(modesList.length + 1,
+    (w) => (w >= 900 ? 96 : 68), { columns: (w) => (w < 600 ? 1 : 3) });
+  const setupUserPager = usePager(usersState.users.length + 1,
+    (w) => (w >= 900 ? 96 : 68), { columns: (w) => (w < 600 ? 2 : 3) });
+  const setupEventPager = usePager(
+    eventsState.events.filter((e) => !e.archived).length,
+    (w) => (w >= 900 ? 96 : 68),
+    { columns: (w) => (w < 600 ? 1 : w < 900 ? 2 : 3) },
+  );
+  // スマホ幅は1列縦並び（名前左・価格右の1行ボタン56px）、
+  // タブレットは3列格子、PCはauto-fill格子。行高はCSSのボタン高に合わせる
+  const registerPager = usePager(
+    eventData.items.filter((i) => !i.archived).length,
+    () => (window.innerWidth < 600 ? 56 : window.innerWidth >= 900 ? 116 : 104),
+    {
+      gap: 8,
+      columns: (w) => (window.innerWidth < 600
+        ? 1
+        : window.innerWidth < 900
+          ? 3
+          : Math.max(1, Math.floor((w + 8) / 238))),
+    },
+  );
+  const itemsPager = usePager(
+    eventData.items.filter((i) => showArchived || !i.archived).length,
+    56, // 実測域は見出し行の下なので予約なし
+  );
+  const historyPager = usePager(eventData.entries.length, 56); // 実測域は見出し行の下
+  const cashPager = usePager(users.length, 52, { reservedHeight: 26 });
+  const cartPager = usePager(
+    Object.entries(cart).filter(([, q]) => q > 0).length, 44, { reservedHeight: 70 }, // 見出し行+合計行
+  );
+  // 集計はセクション単位ページング（高さ測定用にダミーcountで使う）
+  const summaryPagerRaw = usePager(9999, 1);
+
+  const effectiveStep: SetupStep =
+    setupStep ??
+    (!mode ? 'mode' : !eventId || (eventsState.loaded && !currentEvent) ? 'event' : !user ? 'user' : null);
+
+  // 選択画面に入ったら保存済み選択を初期選択状態にする
+  useEffect(() => {
+    if (effectiveStep === 'mode') setPendingMode(mode);
+    if (effectiveStep === 'user') setPendingUser(user);
+    if (effectiveStep === 'event') setPendingEvent(eventId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveStep]);
+
+  const cartLines: SaleLine[] = Object.entries(cart)
+    .map(([itemId, qty]) => {
+      const item = eventData.items.find((i) => i.id === itemId);
+      if (!item || qty <= 0) return null;
+      return buildSaleLine(item, qty, eventData.items);
+    })
+    .filter((l): l is SaleLine => l !== null);
+  const cartTotal = cartLines.reduce((s, l) => s + l.price * l.qty, 0);
+  const cartCount = cartLines.reduce((s, l) => s + l.qty, 0);
+
+  const addToCart = (item: Item) => {
+    // 単品とセットで構成品在庫を共有するため、カート内消費も含めて判定する
+    if (!canAddToCart(item, cart, eventData.items, agg)) {
+      setNotice('在庫が足りません');
+      return;
+    }
+    setCart({ ...cart, [item.id]: (cart[item.id] ?? 0) + 1 });
+  };
+  const setCartQty = (itemId: string, qty: number) => {
+    const next = { ...cart };
+    if (qty <= 0) delete next[itemId];
+    else next[itemId] = qty;
+    setCart(next);
+  };
+
+  const addUser = async (name: string, modes: ModeId[], selectAfter: boolean) => {
+    if (!mode) return;
+    await saveUserWithModes({
+      mode, target: null, name, modes, actor: user ?? name,
+    });
+    setNotice(`ユーザー「${name}」を追加しました`);
+    if (selectAfter && modes.includes(mode)) {
+      setPendingUser(name);
+      setSetupStep('user');
+    }
+  };
+
+  // 戻り値: 自分を現在モードから除外したか（呼び出し側は管理画面も閉じて
+  // ユーザー選択へ戻す）
+  const editUser = async (
+    target: UserInfo,
+    newName: string,
+    modes: ModeId[],
+  ): Promise<boolean> => {
+    if (!mode) return false;
+    const actor = user === target.name ? newName : user ?? newName;
+    await saveUserWithModes({ mode, target, name: newName, modes, actor });
+    const resolved = resolveUserEditSelection({
+      targetName: target.name,
+      newName,
+      staysInMode: modes.includes(mode),
+      currentUser: user,
+      pendingUser,
+    });
+    setPendingUser(resolved.pendingUser);
+    if (resolved.currentUser !== user) {
+      setSelection({ mode, user: resolved.currentUser, eventId });
+    }
+    if (resolved.selfExcluded) {
+      // 現在モードから自分を除外: ユーザー未選択に戻して選択画面へ
+      setSetupFromMenu(true);
+      setSetupStep('user');
+      setNotice('現在のモードから除外したため、ユーザーを選び直してください');
+      return true;
+    }
+    setNotice(`ユーザー「${newName}」を保存しました`);
+    return false;
+  };
+
+  const openUserManage = (origin: UserManageOrigin) => {
+    setUserManageOrigin(origin);
+    setUserManageOpen(true);
+  };
+  // 戻る・ブラウザ戻るのどちらでも、開いた画面（メニュー／ユーザー選択）へ戻す。
+  // 編集中に自分を除外して未選択になった場合だけユーザー選択へ戻す
+  const closeUserManage = () => {
+    setUserManageOpen(false);
+    const target = resolveUserManageClose(userManageOrigin, user !== null);
+    if (target.tab) setTab(target.tab);
+    setSetupStep(target.setupStep);
+    if (target.tab === 'menu') {
+      setSetupFromMenu(false);
+      setSetupEventOnly(false);
+    }
+  };
+
+  const createEvent = (name: string, date: string, copyFromId: string | null) => {
+    if (!mode) return;
+    const creator = user ?? pendingUser ?? '初期選択';
+    const ev: EventInfo = {
+      id: newId(), name, date, createdAt: Date.now(), createdBy: creator,
+    };
+    writeEvent(mode, ev);
+    if (copyFromId && !usesSharedCatalog(mode)) {
+      const sourceItems = getItemsOf(copyFromId, mode);
+      // 保管中の構成品も、コピー対象セットから参照されていれば一緒にコピーする
+      const referencedIds = new Set(
+        sourceItems.filter((i) => !i.archived && isSetItem(i))
+          .flatMap((i) => (i.components ?? []).map((c) => c.itemId)),
+      );
+      const copied = sourceItems.filter(
+        (i) => !i.archived || referencedIds.has(i.id),
+      );
+      const idMap = new Map(copied.map((i) => [i.id, newId()]));
+      for (const item of copied) {
+        writeItem(ev.id, {
+          ...item,
+          id: idMap.get(item.id)!,
+          ...(isSetItem(item)
+            ? {
+                components: (item.components ?? [])
+                  .filter((c) => idMap.has(c.itemId))
+                  .map((c) => ({ itemId: idMap.get(c.itemId)!, qty: c.qty })),
+              }
+            : {}),
+          updatedAt: Date.now(), updatedBy: creator,
+        }, mode);
+      }
+    }
+    setPendingEvent(ev.id);
+    setEventScreenOpen(false);
+    setSetupStep('event');
+    setNotice(`イベント「${name}」を作成しました`);
+  };
+
+  const downloadCsv = () => {
+    const csv = ledgerToCsv(eventData.entries, agg.cancelledIds);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ledger-${currentEvent?.name ?? 'event'}-${currentEvent?.date ?? ''}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const settlement = useMemo(() => {
+    const targets: Record<string, number> = {};
+    for (const u of users) targets[u] = agg.users[u]?.allocation ?? 0;
+    return settleAllocation(targets, agg.drawer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [JSON.stringify(agg.drawer), JSON.stringify(agg.users), users.join(',')]);
+
+  const progress = settlementProgress(agg);
+  // エラー風表示（exe案内データ未設定エラー様式: 赤帯・白文字）
+  const noItems = eventData.loaded && eventData.items.filter((i) => !i.archived).length === 0;
+  const smallCash = [500, 100, 50, 10, 5, 1].reduce(
+    (sum, d) => sum + d * Math.max(0, agg.drawer[String(d)] || 0), 0);
+  // 底をつきそう: 総額3,000円未満、または釣り銭用小額金種（500円以下）合計1,000円未満。
+  // 精算完了後（レジ金0・配分0）は出さない。
+  const lowCash = eventData.loaded && !progress.complete &&
+    (agg.drawerTotal < 3000 || smallCash < 1000);
+
+  // ---------- セットアップ画面 ----------
+  const renderSetup = () => (
+    <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', width: '100%', px: { xs: 1, md: 2 }, py: 1 }}>
+      {isDemo && <Alert severity="warning" sx={{ mb: 1 }}>デモモード</Alert>}
+      {effectiveStep === 'mode' && (
+        <Box ref={setupModePager.ref} sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+          <Grid container spacing={1}>
+            {modesList.slice(setupModePager.start, setupModePager.end).map((def) => {
+              const m = def.id;
+              const selected = m === pendingMode;
+              return (
+                <Grid key={m} size={{ xs: 12, sm: 4 }}>
+                  <Button
+                    className={selected ? 'tchoice-btn tbtn-immediate tbtn-selected' : 'tchoice-btn tbtn-immediate'}
+                    aria-pressed={selected}
+                    onClick={() => setPendingMode(m)}
+                  >
+                    {def.label}
+                  </Button>
+                </Grid>
+              );
+            })}
+            {setupModePager.end > modesList.length && (
+              <Grid size={{ xs: 12, sm: 4 }}>
+                <Button
+                  className="tchoice-btn tbtn-immediate"
+                  onClick={() => setModeAddOpen(true)}
+                >
+                  ＋ モード追加
+                </Button>
+              </Grid>
+            )}
+          </Grid>
+        </Box>
+      )}
+      {effectiveStep === 'user' && mode && (
+        <>
+          <Box ref={setupUserPager.ref} sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+          <Grid container spacing={1}>
+            {usersState.users.slice(setupUserPager.start, setupUserPager.end).map((u) => {
+              const selected = u.name === pendingUser;
+              return (
+                <Grid key={u.id} size={{ xs: 6, sm: 4 }}>
+                  <Box sx={{ position: 'relative', height: '100%' }}>
+                    <Button
+                      className={selected ? 'tchoice-btn tbtn-immediate tbtn-selected' : 'tchoice-btn tbtn-immediate'}
+                      aria-pressed={selected}
+                      onClick={() => setPendingUser(u.name)}
+                    >
+                      {u.name}
+                    </Button>
+                    <Tooltip title="名前を変更">
+                      <IconButton
+                        size="small"
+                        transition
+                        aria-label={`${u.name} の名前を変更`}
+                        onClick={() => setUserNameScreen({ target: u, selectAfter: false })}
+                        sx={{ position: 'absolute', top: 4, right: 4 }}
+                      >
+                        <EditIcon />
+                      </IconButton>
+                    </Tooltip>
+                  </Box>
+                </Grid>
+              );
+            })}
+            {setupUserPager.end > usersState.users.length && (
+            <Grid size={{ xs: 6, sm: 4 }}>
+              <Button
+                className="tchoice-btn tbtn-immediate"
+                onClick={() => setUserNameScreen({ target: null, selectAfter: true })}
+              >
+                ＋ ユーザー追加
+              </Button>
+            </Grid>
+            )}
+          </Grid>
+          </Box>
+          {!usersState.loaded && <ScreenNote>読み込み中…</ScreenNote>}
+        </>
+      )}
+      {effectiveStep === 'event' && mode && (
+        <>
+          {!eventsState.loaded && eventsState.events.length === 0 ? (
+            <Stack alignItems="center" sx={{ py: 2 }}>
+              <CircularProgress />
+              <Typography variant="body2" color="info.main" sx={{ mt: 1 }}>
+                読み込み中…
+              </Typography>
+            </Stack>
+          ) : (
+            <>
+              <Box ref={setupEventPager.ref} sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+              <Grid container spacing={1}>
+                {eventsState.events.filter((e) => !e.archived)
+                  .slice(setupEventPager.start, setupEventPager.end).map((ev) => {
+                  const selected = ev.id === pendingEvent;
+                  return (
+                    <Grid key={ev.id} size={{ xs: 12, sm: 6, md: 4 }}>
+                      <Button
+                        className={selected ? 'tchoice-btn tbtn-immediate tbtn-selected' : 'tchoice-btn tbtn-immediate'}
+                        aria-pressed={selected}
+                        onClick={() => setPendingEvent(ev.id)}
+                      >
+                        <span>{ev.name}</span>
+                        <span className="tchoice-sub">{ev.date}</span>
+                      </Button>
+                    </Grid>
+                  );
+                })}
+              </Grid>
+              </Box>
+              {eventsState.events.length === 0 && (
+                <ScreenNote>イベントがありません</ScreenNote>
+              )}
+            </>
+          )}
+        </>
+      )}
+    </Box>
+  );
+
+  // ---------- メイン画面 ----------
+  const visibleItems = eventData.items.filter((i) => showArchived || !i.archived);
+
+  const cartPanel = (
+    <Paper variant="outlined" className="tcart-panel">
+      <Box className="tcart-head">
+        <Typography variant="h6">カート（{cartCount}点）</Typography>
+      </Box>
+      {cartLines.length === 0 ? (
+        <>
+          <ScreenNote sx={{ px: 0 }}>頒布物をタップして追加</ScreenNote>
+          <Box className="tcart-actions" sx={{ mt: 'auto' }}>
+            <Button variant="contained" disabled>会計へ</Button>
+          </Box>
+        </>
+      ) : (
+        <>
+          <div className="ttable-wrap" ref={cartPager.ref} style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+            <table className="ttable tcart-table">
+              <thead>
+                <tr><th>頒布物</th><th className="ctr col-count-ctrl">数量</th><th className="num col-amount">金額</th></tr>
+              </thead>
+              <tbody>
+                {cartLines.slice(cartPager.start, cartPager.end).map((l) => (
+                  <tr key={l.itemId}>
+                    <td>
+                      <span className="tcart-name">{l.name}</span>
+                      {l.allocations && l.allocations.length > 0 ? (
+                        <span className="tcart-recipient">
+                          {yen(l.price)} / 按分: {l.allocations.map((a) => `${a.recipient} ${yen(a.amount)}`).join('・')}
+                        </span>
+                      ) : (
+                        <span className="tcart-recipient">{yen(l.price)} / 受取: {l.recipient}</span>
+                      )}
+                    </td>
+                    <td className="ctr">
+                      <span className="tcount-ctrl">
+                        <IconButton size="small" aria-label={`${l.name}を1点減らす`} onClick={() => setCartQty(l.itemId, l.qty - 1)}>
+                          <RemoveIcon />
+                        </IconButton>
+                        <Typography component="span" sx={{ minWidth: 28, textAlign: 'center' }}>{l.qty}</Typography>
+                        <IconButton
+                          size="small"
+                          aria-label={`${l.name}を1点増やす`}
+                          onClick={() => {
+                            const item = eventData.items.find((i) => i.id === l.itemId);
+                            if (item) addToCart(item);
+                          }}
+                        >
+                          <AddIcon />
+                        </IconButton>
+                      </span>
+                    </td>
+                    <td className="num">{yen(l.price * l.qty)}</td>
+                  </tr>
+                ))}
+                <tr className="ttotal">
+                  <td>合計</td><td />
+                  <td className="num">{yen(cartTotal)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <Box className="tcart-actions">
+            <PageNav pager={cartPager} />
+            <Button color="inherit" className="tbtn-immediate" onClick={() => setCart({})}>カートを空にする</Button>
+            <Button variant="contained" className={cartCount > 0 ? 'tbtn-set-blink' : undefined} disabled={cartCount === 0} onClick={() => setCheckoutOpen(true)}>
+              会計へ
+            </Button>
+          </Box>
+        </>
+      )}
+    </Paper>
+  );
+
+  const confirmSetup = () => {
+    if (effectiveStep === 'mode' && pendingMode) {
+      if (pendingMode !== mode) {
+        setSelection({ mode: pendingMode, user: null, eventId: null });
+        setCart({});
+      }
+      setSetupStep('event');
+    } else if (effectiveStep === 'event' && mode && pendingEvent) {
+      if (pendingEvent !== eventId) setCart({});
+      setSelection({ mode, user: selection.user, eventId: pendingEvent });
+      if (setupEventOnly && selection.user) {
+        setSetupStep(null);
+        setSetupFromMenu(false);
+        setSetupEventOnly(false);
+        setTab('menu');
+      } else {
+        setSetupStep('user');
+      }
+    } else if (effectiveStep === 'user' && mode && pendingUser) {
+      setSelection({ mode, user: pendingUser, eventId: selection.eventId });
+      setSetupStep(null);
+      setSetupFromMenu(false);
+      // exe動線: 初期選択→イベント選択→ユーザー選択→メニュー画面
+      setTab('menu');
+    }
+  };
+  const setupNextDisabled =
+    (effectiveStep === 'mode' && !pendingMode) ||
+    (effectiveStep === 'user' && !pendingUser) ||
+    (effectiveStep === 'event' && !pendingEvent);
+  const setupComplete = Boolean(mode && user && currentEvent);
+  const setupBack = () => {
+    // メニュー画面から入った選択画面は「戻る」でメニューへ帰る
+    if (setupFromMenu && setupComplete && (effectiveStep === 'mode' || effectiveStep === 'event' || effectiveStep === 'user')) {
+      setSetupStep(null);
+      setSetupFromMenu(false);
+      setSetupEventOnly(false);
+      setTab('menu');
+    }
+    else if (effectiveStep === 'event') setSetupStep('mode');
+    else if (effectiveStep === 'user') setSetupStep('event');
+    else if (effectiveStep === 'mode' && setupComplete) { setSetupStep(null); setTab('menu'); }
+  };
+  const setupBackDisabled =
+    effectiveStep === 'mode' && !setupComplete;
+  // 操作ボタン段（最下部黒帯の上）: 選択画面の戻る/次へ のみ。
+  // 機能遷移はタブ列ではなくメニュー画面（C00AA）のボタン格子で行う。
+  const renderOperationRow = () =>
+    effectiveStep ? (
+      <Box component="nav" aria-label="操作" className="toperation-row">
+        <Button onClick={() => blinkThen(setupBack)} disabled={setupBackDisabled}>
+          戻る
+        </Button>
+        {effectiveStep === 'mode' && <PageNav pager={setupModePager} />}
+        {effectiveStep === 'user' && <PageNav pager={setupUserPager} />}
+        {effectiveStep === 'event' && <PageNav pager={setupEventPager} />}
+        <Box sx={{ flex: 1 }} />
+        {effectiveStep === 'user' && (
+          <Button onClick={() => openUserManage('user')}>ユーザー管理</Button>
+        )}
+        {effectiveStep === 'event' && (
+          <Button
+            variant="contained"
+            className={eventsState.events.filter((e) => !e.archived).length === 0 ? 'tbtn-set-blink' : undefined}
+            startIcon={<AddIcon />}
+            onClick={() => setEventScreenOpen(true)}
+          >
+            イベントを作成
+          </Button>
+        )}
+        <Button
+          className={setupNextDisabled ? undefined : 'tbtn-set-blink'}
+          onClick={() => blinkThen(confirmSetup)}
+          disabled={setupNextDisabled}
+        >
+          次へ
+        </Button>
+      </Box>
+    ) : null;
+
+  // 最下部黒帯（exe BottomPanel 800x101: 左ボタン90x65、中央表示域286x20×3行、
+  // 右に音量・明るさ36x72）。ここはボタン2個＋エラー表示＋音/明るさのみ。
+  const stateError = !notice && setupComplete
+    ? noItems
+      ? '頒布物未登録　頒布物画面から登録してください'
+      : lowCash
+        ? 'レジ金不足　予備金を投入してください'
+        : ''
+    : '';
+  const noticeIsError = /足りません|できません|エラー/.test(notice) || Boolean(stateError);
+  const storageWarning = getStorageWarning();
+  const syncText = isDemo
+    ? 'デモモード'
+    : storageWarning || 'ローカル保存';
+  const renderBottomBand = () => (
+    <Box component="footer" aria-label="下部帯" className="tbottom-band">
+      <Button
+        className="tbottom-btn"
+        disabled={subScreenOpen || !setupComplete}
+        aria-current={!effectiveStep && tab === 'menu' ? 'page' : undefined}
+        onClick={() =>
+          blinkThen(() => {
+            setSetupStep(null);
+            setSetupFromMenu(false);
+            setTab('menu');
+          })
+        }
+      >
+        メニュー
+      </Button>
+      <Button
+        className="tbottom-btn tbottom-btn-register"
+        disabled={subScreenOpen || !mode || !user || !currentEvent}
+        aria-current={!effectiveStep && tab === 'register' ? 'page' : undefined}
+        onClick={() =>
+          blinkThen(() => {
+            setSetupStep(null);
+            setTab('register');
+          })
+        }
+      >
+        レジ
+      </Button>
+      <Box className="tmsg-area" role="status" aria-live="polite">
+        <Box className={noticeIsError ? 'tmsg-row tmsg-row-error' : 'tmsg-row'}>
+          {notice || stateError}
+        </Box>
+        <Box
+          className={
+            !isDemo && storageWarning !== ''
+              ? 'tmsg-row tmsg-row-warn'
+              : 'tmsg-row tmsg-row-ok'
+          }
+        >
+          {syncText}
+        </Box>
+        <Box className="tmsg-row">
+          {[
+            mode ? modeShort(mode) : '',
+            user ?? '',
+            currentEvent?.name ?? '',
+          ].filter(Boolean).join('・')}
+        </Box>
+      </Box>
+      <Button
+        className={soundOn ? 'tbottom-toggle tbottom-toggle-on' : 'tbottom-toggle'}
+        aria-label={soundOn ? '操作音を切る' : '操作音を入れる'}
+        aria-pressed={soundOn}
+        onClick={toggleSound}
+      >
+        <span>音</span><span>{soundOn ? 'ON' : 'OFF'}</span>
+      </Button>
+      <Button
+        className={wakeLock ? 'tbottom-toggle tbottom-toggle-wake tbottom-toggle-on' : 'tbottom-toggle tbottom-toggle-wake'}
+        aria-label={wakeLock ? '画面消灯防止を切る' : '画面消灯防止を入れる'}
+        aria-pressed={wakeLock}
+        onClick={() => setWakeLock(!wakeLock)}
+      >
+        <span>消灯</span><span>防止</span><span>{wakeLock ? 'ON' : 'OFF'}</span>
+      </Button>
+      <Button
+        className="tbottom-small"
+        aria-label={`明るさ ${Math.round(BRIGHTNESS_LEVELS[brightnessIdx] * 100)}%（押すと切替）`}
+        onClick={cycleBrightness}
+      >
+        ＊
+      </Button>
+    </Box>
+  );
+
+
+  // 集計・精算: ユーザー1人につき1画面（自分が先頭、以降は従来順）。
+  // 最終ページに全体集計（頒布物別全体・他モード残高全体・後渡し）を置く
+  const summaryUsers = orderUsersSelfFirst(users, user);
+  const summaryItemRows = Object.values(agg.items);
+  const summaryTableRows = Math.max(2, Math.floor((summaryPagerRaw.height - 190) / 25));
+  // 他モードに残っている配分（全体分。ユーザー画面ではその人の分だけ出す）
+  const summaryOtherRows = otherModeAggregates.flatMap(({ mode: m, aggregates }) =>
+    aggregates.flatMap(({ event: ev, agg: sAgg }) =>
+      Object.values(sAgg.users)
+        .filter((x) => x.allocation !== 0)
+        .map((x) => ({ mode: m, event: ev, user: x.user, allocation: x.allocation })),
+    ),
+  );
+  type SummaryPage =
+    | { kind: 'user'; user: string }
+    | { kind: 'overall-items' | 'overall-other'; start: number; end: number };
+  const summaryPages: SummaryPage[] = summaryUsers.map((u) => ({ kind: 'user', user: u }));
+  for (let st = 0; st < Math.max(1, summaryItemRows.length); st += summaryTableRows) {
+    summaryPages.push({
+      kind: 'overall-items', start: st,
+      end: Math.min(summaryItemRows.length, st + summaryTableRows),
+    });
+  }
+  for (let st = 0; st < summaryOtherRows.length; st += summaryTableRows) {
+    summaryPages.push({
+      kind: 'overall-other', start: st,
+      end: Math.min(summaryOtherRows.length, st + summaryTableRows),
+    });
+  }
+  const summaryPageIdx = Math.min(summaryPagerRaw.page, summaryPages.length - 1);
+  const summaryPage = summaryPages[summaryPageIdx];
+  const summaryPager = {
+    ...summaryPagerRaw,
+    page: summaryPageIdx,
+    pageCount: summaryPages.length,
+    prev: () => summaryPagerRaw.setPage(Math.max(0, summaryPageIdx - 1)),
+    next: () => summaryPagerRaw.setPage(Math.min(summaryPages.length - 1, summaryPageIdx + 1)),
+  };
+
+
+  const renderMain = () => (
+    <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+      <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', width: '100%', maxWidth: 1180, mx: 'auto', px: 1, py: 1 }}>
+        {isDemo && (
+          <Alert
+            severity="warning"
+            sx={{ mb: 1, flexShrink: 0 }}
+            action={<Button size="small" onClick={() => { resetDemo(); setCart({}); setNotice('デモデータを初期化しました'); }}>初期化</Button>}
+          >
+            デモモードです。本データとは分離して、この端末内だけで動作します。
+          </Alert>
+        )}
+        {tab === 'menu' && (
+          // 機能一覧（exe C00AA 車掌メニュー: 240x65ボタンの格子）
+          <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+          <Grid container spacing={1}>
+            {([
+              { label: 'レジ', onClick: () => setTab('register') },
+              { label: '頒布物', onClick: () => setTab('items') },
+              { label: 'レジ金', onClick: () => setTab('cash') },
+              { label: '履歴', onClick: () => setTab('history') },
+              { label: '集計・精算', onClick: () => { summaryPagerRaw.setPage(0); setTab('summary'); } },
+              { label: 'ユーザー管理', onClick: () => openUserManage('menu') },
+              {
+                label: 'イベント選択',
+                onClick: () => { setSetupFromMenu(true); setSetupEventOnly(true); setSetupStep('event'); },
+              },
+            ] as { label: string; onClick: () => void }[]).map((item) => (
+              <Grid key={item.label} size={{ xs: 6, md: 4 }}>
+                <Button
+                  fullWidth
+                  onClick={() => blinkThen(item.onClick)}
+                  sx={{ minHeight: { xs: 64, md: 88 }, fontSize: 16 }}
+                >
+                  {item.label}
+                </Button>
+              </Grid>
+            ))}
+          </Grid>
+          </Box>
+        )}
+
+        {tab === 'register' && (
+          <>
+          {lowCash && (
+            <Alert severity="error" sx={{ mb: 1, flexShrink: 0 }}>レジ金不足　予備金を投入してください</Alert>
+          )}
+          <Box className="tregister-layout">
+            <Box className="tregister-items" sx={{ display: 'flex', flexDirection: 'column' }}>
+              <Box ref={registerPager.ref} sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+              {visibleItems.filter((i) => !i.archived).length === 0 ? (
+                <Alert severity="error">
+                  頒布物未登録　頒布物画面から登録してください
+                </Alert>
+              ) : (
+                <Box className="titem-grid">
+                  {visibleItems.filter((i) => !i.archived).slice(registerPager.start, registerPager.end).map((item) => {
+                    const remaining = remainingStock(item, agg, eventData.items);
+                    const soldOut = remaining !== null && remaining <= 0;
+                    const inCart = cart[item.id] ?? 0;
+                    return (
+                      <Button
+                        key={item.id}
+                        className={inCart > 0 ? 'titem-btn tbtn-immediate tbtn-selected' : 'titem-btn tbtn-immediate'}
+                        aria-pressed={inCart > 0}
+                        disabled={soldOut}
+                        onClick={() => addToCart(item)}
+                      >
+                        <span className="titem-title">
+                          <span className="titem-name" title={item.name}>{item.name}</span>
+                          {remaining !== null && (
+                            <span className="titem-remaining">(残{Math.max(0, remaining)})</span>
+                          )}
+                        </span>
+                        {soldOut && <span className="titem-soldout">完売</span>}
+                        <span className="titem-price">{yen(item.price)}</span>
+                      </Button>
+                    );
+                  })}
+                </Box>
+              )}
+              </Box>
+              <Box className="toperation-row">
+                <PageNav pager={registerPager} />
+              </Box>
+            </Box>
+            {cartPanel}
+          </Box>
+          </>
+        )}
+
+        {tab === 'items' && (
+          <Stack spacing={1} sx={{ flex: 1, minHeight: 0 }}>
+            <Paper variant="outlined" sx={{ overflow: 'hidden', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+            <div className="tlist-head"><span style={{ flex: 1 }}>頒布物</span><span>操作</span></div>
+            <Box ref={itemsPager.ref} className="tpaged-list">
+            <List className="trows-56">
+              {visibleItems.length === 0 && (
+                <ListItem><ListItemText primary="頒布物未登録　頒布物画面から登録してください" /></ListItem>
+              )}
+              {visibleItems.slice(itemsPager.start, itemsPager.end).map((item) => {
+                const remaining = remainingStock(item, agg, eventData.items);
+                const sold = agg.items[item.id];
+                const componentNames = isSetItem(item)
+                  ? (item.components ?? []).map((c) => {
+                      const target = eventData.items.find((i) => i.id === c.itemId);
+                      return `${target?.name ?? '（不明）'}×${c.qty}`;
+                    }).join('・')
+                  : '';
+                return (
+                  <ListItem
+                    key={item.id}
+                    divider
+                    secondaryAction={
+                      <Stack direction="row">
+                        <IconButton transition onClick={() => setItemScreen(item)}><EditIcon /></IconButton>
+                        <Button
+                          size="small"
+                          onClick={() => {
+                            if (!eventId || !user) return;
+                            writeItem(eventId, {
+                              ...item, archived: !item.archived,
+                              updatedAt: Date.now(), updatedBy: user,
+                            }, mode ?? undefined);
+                            setNotice(item.archived ? 'アーカイブを解除しました' : 'アーカイブしました');
+                          }}
+                        >
+                          {item.archived ? '解除' : '保管'}
+                        </Button>
+                      </Stack>
+                    }
+                  >
+                    <ListItemText
+                      primary={`${item.name}${isSetItem(item) ? '（セット）' : ''}${item.archived ? '（アーカイブ済み）' : ''}`}
+                      secondary={isSetItem(item)
+                        ? `${yen(item.price)} / 構成: ${componentNames} / ${
+                            remaining === null ? '在庫無制限' : `残り${remaining}セット`
+                          } / 販売 ${sold?.soldQty ?? 0}点 ${yen(sold?.soldAmount ?? 0)}`
+                        : `${yen(item.price)} / 受取: ${item.recipient} / ${
+                            remaining === null ? '在庫無制限' : `残り${remaining}（初期${item.stock}）`
+                          } / 販売 ${sold?.soldQty ?? 0}点 ${yen(sold?.soldAmount ?? 0)}${
+                            (sold?.consumedQty ?? 0) > 0
+                              ? ` / セット消費 ${sold?.consumedQty}点`
+                              : ''
+                          }`}
+                    />
+                  </ListItem>
+                );
+              })}
+            </List>
+            </Box>
+            </Paper>
+            <Box className="toperation-row">
+              <PageNav pager={itemsPager} />
+              <Box sx={{ flex: 1 }} />
+              <ToggleButton checked={showArchived} label="アーカイブ済みも表示" onChange={setShowArchived} />
+              <Button startIcon={<AddIcon />} onClick={() => setItemScreen('new-set')}>
+                セットを登録
+              </Button>
+              <Button variant="contained" className={visibleItems.length === 0 ? 'tbtn-set-blink' : undefined} startIcon={<AddIcon />} onClick={() => setItemScreen('new')}>
+                頒布物を登録
+              </Button>
+            </Box>
+          </Stack>
+        )}
+
+        {tab === 'cash' && (
+          <Stack spacing={1} className="tcash-layout" sx={{ flex: 1, minHeight: 0 }}>
+            <Paper variant="outlined" className="tcash-denom" sx={{ p: 1, flexShrink: 0 }}>
+              <Typography variant="h6" sx={{ mb: 0.5 }}>レジ金 — 合計 {yen(agg.drawerTotal)}</Typography>
+              <div className="ttable-wrap">
+                <table className="ttable tcash-denom-table">
+                  <thead><tr><th className="num col-denom">金種</th><th className="num col-count">枚数</th><th className="num col-amount">金額</th></tr></thead>
+                  <tbody>
+                    {DENOMINATIONS.map((d) => {
+                      const n = agg.drawer[String(d)] || 0;
+                      return (
+                        <tr key={d}>
+                          <td className="num">{d.toLocaleString()}円</td>
+                          <td className={n < 0 ? 'num tneg' : 'num'}>{n}枚</td>
+                          <td className={n < 0 ? 'num tneg' : 'num'}>{yen(d * n)}</td>
+                        </tr>
+                      );
+                    })}
+                    <tr className="ttotal"><td>合計</td><td /><td className="num">{yen(agg.drawerTotal)}</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              {lowCash && (
+                <Alert severity="error" sx={{ mt: 1 }}>
+                  レジ金不足　予備金を投入してください
+                </Alert>
+              )}
+              {DENOMINATIONS.some((d) => (agg.drawer[String(d)] || 0) < 0) && (
+                <Alert severity="error" sx={{ mt: 1 }}>
+                  マイナスの金種があります。記録漏れ（準備金・調整）を確認してください。
+                </Alert>
+              )}
+            </Paper>
+            <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+              <div className="ttable-wrap" ref={cashPager.ref} style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+                <table className="ttable tcash-user-table">
+                  <thead>
+                    <tr><th>ユーザー</th><th className="num col-amount">配分額</th><th className="num col-amount">出金可能</th></tr>
+                  </thead>
+                  <tbody>
+                    {users.slice(cashPager.start, cashPager.end).map((u) => {
+                      const st = agg.users[u];
+                      const others = otherModeAggregates
+                        .filter(({ latest }) => latest && (latest.agg.users[u]?.allocation ?? 0) !== 0)
+                        .map(({ mode: m, latest }) =>
+                          `${modeLabel(m)}「${latest!.event.name}」残 ${yen(latest!.agg.users[u].allocation)}`);
+                      const detail =
+                        `準備金 ${yen(st?.reserve ?? 0)}・売上 ${yen(st?.sales ?? 0)}・出金済 ${yen(st?.withdrawn ?? 0)}・調整 ${yen(st?.adjust ?? 0)}` +
+                        (((st?.transferredIn ?? 0) !== 0 || (st?.transferredOut ?? 0) !== 0)
+                          ? `・受入 ${yen(st?.transferredIn ?? 0)}・送出 ${yen(st?.transferredOut ?? 0)}`
+                          : '') +
+                        (others.length > 0 ? `・${others.join('・')}` : '');
+                      return (
+                        <tr key={u}>
+                          <td>
+                            <span className="tcash-user-name">{u}</span>
+                            <span className="tcash-user-detail" title={detail}>{detail}</span>
+                          </td>
+                          <td className="num">{yen(st?.allocation ?? 0)}</td>
+                          <td className="num">{yen(st?.withdrawable ?? 0)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </Box>
+            <Box className="toperation-row tcash-actions">
+              <PageNav pager={cashPager} />
+              <Box className="toperation-spacer" />
+              <Button variant="contained" className={eventData.entries.length === 0 || lowCash ? 'tbtn-set-blink' : undefined} onClick={() => setReserveOpen(true)}>準備金・予備金を追加</Button>
+              <Button variant="outlined" onClick={() => setWithdrawOpen(true)}>途中出金</Button>
+              <Button variant="outlined" onClick={() => setAdjustOpen(true)}>調整（経費・過不足）</Button>
+              <Button variant="outlined" color="secondary" onClick={() => setTransferOpen(true)}>
+                他モードへ受け渡し
+              </Button>
+            </Box>
+          </Stack>
+        )}
+
+        {tab === 'history' && (
+          <Stack spacing={1} sx={{ flex: 1, minHeight: 0 }}>
+            <Paper variant="outlined" sx={{ overflow: 'hidden', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+            <div className="tlist-head"><span style={{ flex: 1 }}>記録（{eventData.entries.length}件）</span><span>操作</span></div>
+            <Box ref={historyPager.ref} className="tpaged-list">
+            <List className="trows-56">
+              {[...eventData.entries].reverse().slice(historyPager.start, historyPager.end).map((e) => {
+                const cancelled = agg.cancelledIds.has(e.id);
+                return (
+                  <ListItem
+                    key={e.id}
+                    divider
+                    secondaryAction={
+                      e.type !== 'cancel' && !cancelled ? (
+                        <Button size="small" color="error" onClick={() => setCancelTarget(e)}>
+                          取消
+                        </Button>
+                      ) : undefined
+                    }
+                  >
+                    <ListItemText
+                      primary={
+                        <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+                          <Typography variant="body1">{ENTRY_LABEL[e.type]}</Typography>
+                          <Typography
+                            variant="body1"
+                            sx={{ textDecoration: cancelled ? 'line-through' : undefined }}
+                          >
+                            {e.type === 'cancel' ? '' : yen(entryAmount(e))}
+                          </Typography>
+                          {cancelled && <Typography variant="body1" sx={{ color: TIMS.red }}>取消済み</Typography>}
+                        </Stack>
+                      }
+                      secondary={`${new Date(e.createdAt).toLocaleString('ja-JP')} / 操作: ${e.actor}${
+                        e.target ? ` / 対象: ${e.target}` : ''
+                      }${entryDetail(e) ? ` / ${entryDetail(e)}` : ''}`}
+                    />
+                  </ListItem>
+                );
+              })}
+            </List>
+            </Box>
+            </Paper>
+            {eventData.entries.length === 0 && (
+              <ScreenNote>まだ記録がありません。</ScreenNote>
+            )}
+            <Box className="toperation-row">
+              <PageNav pager={historyPager} />
+              <Box sx={{ flex: 1 }} />
+              <Button startIcon={<DownloadIcon />} onClick={downloadCsv} disabled={eventData.entries.length === 0}>
+                CSV
+              </Button>
+            </Box>
+          </Stack>
+        )}
+
+        {tab === 'summary' && (
+          <Stack spacing={1} sx={{ flex: 1, minHeight: 0 }}>
+            <Box ref={summaryPagerRaw.ref} sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+            {summaryPage.kind === 'user' && (() => {
+              const u = summaryPage.user;
+              const st = agg.users[u];
+              const allocation = st?.allocation ?? 0;
+              const proposed = settlement.allocation[u] ?? emptyCounts();
+              const proposedParts = DENOMINATIONS.filter(
+                (d) => (normalizeCounts(proposed)[String(d)] || 0) !== 0,
+              );
+              const itemRows = userItemSales(agg, u);
+              const otherRows = summaryOtherRows.filter((r) => r.user === u);
+              return (
+                <Paper variant="outlined" sx={{ p: 1, height: '100%', overflow: 'hidden' }}>
+                  <Typography variant="h6" sx={{ mb: 0.5 }}>
+                    {u}{u === user ? '（自分）' : ''} — 配分 {yen(allocation)}
+                    {allocation < 0 && '（渡し過ぎ）'}
+                    {allocation === 0 && '（支払い済み）'}
+                  </Typography>
+                  <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                    全体: 総売上 {yen(agg.totalSales)}（{agg.saleCount}会計）　レジ金 {yen(agg.drawerTotal)}　未払い配分 {yen(progress.unpaidTotal)}
+                    {progress.overpaidTotal > 0 && (
+                      <span style={{ color: TIMS.red }}>　渡し過ぎ {yen(progress.overpaidTotal)}</span>
+                    )}
+                  </Typography>
+                  <div className="tsummary-user-layout">
+                    <div className="tsummary-section">
+                      <Typography variant="subtitle2" gutterBottom>売上集計（頒布物別）</Typography>
+                      <div className="ttable-wrap">
+                        <table className="ttable tsummary-compact">
+                          <thead><tr><th>頒布物</th><th className="num col-salesqty">販売数</th><th className="num col-amount">売上</th></tr></thead>
+                          <tbody>
+                            {itemRows.map((r) => (
+                              <tr key={r.itemId}>
+                                <td>{r.name}</td>
+                                <td className="num">{r.soldQty}点</td>
+                                <td className="num">{yen(r.soldAmount)}</td>
+                              </tr>
+                            ))}
+                            {itemRows.length === 0 && (
+                              <tr><td colSpan={3}>まだ販売がありません</td></tr>
+                            )}
+                            <tr className="ttotal"><td>売上合計</td><td /><td className="num">{yen(st?.sales ?? 0)}</td></tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                    <div className="tsummary-section">
+                      <Typography variant="subtitle2" gutterBottom>配分</Typography>
+                      <div className="ttable-wrap">
+                        <table className="ttable tsummary-compact">
+                          <tbody>
+                            <tr>
+                              <td className="col-summary-label">準備金</td>
+                              <td className="num col-amount">{yen(st?.reserve ?? 0)}</td>
+                              <td className="col-summary-label">売上</td>
+                              <td className="num col-amount">{yen(st?.sales ?? 0)}</td>
+                            </tr>
+                            <tr>
+                              <td className="col-summary-label">出金</td>
+                              <td className="num col-amount">-{yen(st?.withdrawn ?? 0)}</td>
+                              <td className="col-summary-label">調整</td>
+                              <td className="num col-amount">{yen(st?.adjust ?? 0)}</td>
+                            </tr>
+                            {((st?.transferredIn ?? 0) !== 0 || (st?.transferredOut ?? 0) !== 0) && (
+                              <tr>
+                                <td className="col-summary-label">モード間受入</td>
+                                <td className="num col-amount">{yen(st?.transferredIn ?? 0)}</td>
+                                <td className="col-summary-label">モード間送出</td>
+                                <td className="num col-amount">-{yen(st?.transferredOut ?? 0)}</td>
+                              </tr>
+                            )}
+                            <tr className="ttotal">
+                              <td>配分額</td>
+                              <td className="num">{yen(allocation)}</td>
+                              <td>金種配分</td>
+                              <td className="num">{yen(settlement.allocatedAmount[u] ?? 0)}</td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                      <Typography variant="subtitle2" sx={{ mt: 1, mb: 0.5 }}>
+                        金種配分提案
+                        {(settlement.deviation[u] ?? 0) !== 0 && (
+                          <span style={{ color: TIMS.yellow }}>
+                            （配分残高との差 {yen(settlement.deviation[u])}）
+                          </span>
+                        )}
+                      </Typography>
+                      <div className="tsummary-denom">
+                        {proposedParts.length === 0
+                          ? 'なし'
+                          : proposedParts.map((d) => (
+                            <span key={d} className="tsummary-denom-part">
+                              {d.toLocaleString()}円×{normalizeCounts(proposed)[String(d)]}
+                            </span>
+                          ))}
+                      </div>
+                      {otherRows.length > 0 && (
+                        <>
+                          <Typography variant="subtitle2" sx={{ mt: 1, mb: 0.5 }}>
+                            他モードに残っている配分
+                          </Typography>
+                          {otherRows.map((r, i) => (
+                            <Typography key={i} variant="body2">
+                              {modeLabel(r.mode)}「{r.event.name}」（{r.event.date}） {yen(r.allocation)}
+                            </Typography>
+                          ))}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </Paper>
+              );
+            })()}
+            {summaryPage.kind === 'overall-items' && (
+              <Paper variant="outlined" sx={{ p: 1, height: '100%', overflow: 'hidden' }}>
+                <Typography variant="h6" sx={{ mb: 0.5 }}>
+                  全体集計 — 総売上 {yen(agg.totalSales)}（{agg.saleCount}会計）
+                </Typography>
+                <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                  レジ金 {yen(agg.drawerTotal)}　未払い配分 {yen(progress.unpaidTotal)}
+                  {progress.overpaidTotal > 0 && (
+                    <span style={{ color: TIMS.red }}>　渡し過ぎ {yen(progress.overpaidTotal)}</span>
+                  )}
+                </Typography>
+                {progress.complete ? (
+                  <Alert severity="success" sx={{ mb: 1 }}>
+                    精算完了 — レジ残金は0円で、全ユーザーの配分が支払い済みです。
+                  </Alert>
+                ) : settlement.exact ? (
+                  <Alert severity="success" sx={{ mb: 1 }}>
+                    配分額どおりに金種を分けられます。各ユーザーの画面で「支払いを記録」すると、レジ残金が減っていきます。
+                  </Alert>
+                ) : (
+                  <Alert severity="warning" sx={{ mb: 1 }}>
+                    金種の都合でちょうど分けられないため、差額最小の配分を表示しています。差額は配分残高として残ります。
+                  </Alert>
+                )}
+                <Typography variant="subtitle2" gutterBottom>頒布物別（全体）</Typography>
+                <div className="ttable-wrap">
+                  <table className="ttable tsummary-compact">
+                    <thead><tr><th>頒布物</th><th className="num col-salesqty">販売数</th><th className="num col-amount">売上</th></tr></thead>
+                    <tbody>
+                      {summaryItemRows.slice(summaryPage.start, summaryPage.end).map((r) => (
+                        <tr key={r.itemId}>
+                          <td>{r.name}</td>
+                          <td className="num">{r.soldQty}点</td>
+                          <td className="num">{yen(r.soldAmount)}</td>
+                        </tr>
+                      ))}
+                      {summaryItemRows.length === 0 && (
+                        <tr><td colSpan={3}>まだ販売がありません</td></tr>
+                      )}
+                      {summaryPage.end >= summaryItemRows.length && (
+                        <tr className="ttotal"><td>合計</td><td /><td className="num">{yen(agg.totalSales)}</td></tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                {summaryPage.end >= summaryItemRows.length && settlement.transfers.length > 0 && (
+                  <>
+                    <Typography variant="subtitle2" sx={{ mt: 1, mb: 0.5 }}>後渡し</Typography>
+                    {settlement.transfers.map((tr, i) => (
+                      <Typography key={i} variant="body1">
+                        {tr.from} → {tr.to} に <b>{yen(tr.amount)}</b>
+                      </Typography>
+                    ))}
+                  </>
+                )}
+              </Paper>
+            )}
+            {summaryPage.kind === 'overall-other' && (
+              <Paper variant="outlined" sx={{ p: 1, height: '100%', overflow: 'hidden' }}>
+                <Typography variant="h6" sx={{ mb: 0.5 }}>他モードに残っている配分（全体）</Typography>
+                <div className="ttable-wrap">
+                  <table className="ttable tsummary-compact">
+                    <thead><tr><th>モード／イベント</th><th>ユーザー</th><th className="num col-amount">配分額</th></tr></thead>
+                    <tbody>
+                      {summaryOtherRows.slice(summaryPage.start, summaryPage.end).map((r, i) => (
+                        <tr key={`${r.mode}-${r.event.id}-${r.user}-${i}`}>
+                          <td>{modeLabel(r.mode)}「{r.event.name}」（{r.event.date}）</td>
+                          <td>{r.user}</td>
+                          <td className="num">{yen(r.allocation)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <ScreenNote sx={{ px: 0, mt: 0.5 }}>
+                  あとで受け取る分は、受け渡し元のイベントで「他モードへ受け渡し」を
+                  記録するとこちらの配分に移ります。
+                </ScreenNote>
+              </Paper>
+            )}
+            </Box>
+            <Box className="toperation-row">
+              <PageNav pager={summaryPager} />
+              <Box sx={{ flex: 1 }} />
+              {summaryPage.kind === 'user' && (
+                <>
+                  <Button
+                    variant="contained"
+                    disabled={(agg.users[summaryPage.user]?.allocation ?? 0) <= 0}
+                    onClick={() => setSettlementPay({
+                      user: summaryPage.user,
+                      counts: settlement.allocation[summaryPage.user] ?? emptyCounts(),
+                      method: 'withdraw',
+                    })}
+                  >
+                    支払いを記録
+                  </Button>
+                  <Button
+                    variant="outlined"
+                    disabled={(agg.users[summaryPage.user]?.allocation ?? 0) <= 0}
+                    onClick={() => setSettlementPay({
+                      user: summaryPage.user,
+                      counts: settlement.allocation[summaryPage.user] ?? emptyCounts(),
+                      method: 'transfer',
+                    })}
+                  >
+                    団体間調整
+                  </Button>
+                </>
+              )}
+            </Box>
+          </Stack>
+        )}
+        {!eventData.loaded && (
+          <ScreenNote sx={{ mt: 'auto' }}>データを読み込み中…</ScreenNote>
+        )}
+      </Box>
+
+    </Box>
+  );
+
+  const subScreenOpen = Boolean(
+    checkoutOpen || changeResult || reserveOpen || withdrawOpen || adjustOpen || transferOpen ||
+    settlementPay || itemScreen || eventScreenOpen || cancelTarget ||
+    userNameScreen || userManageOpen || modeAddOpen,
+  );
+  const renderSubScreen = () => (
+    <>
+  {checkoutOpen && user && eventId && (
+    <CheckoutScreen
+      lines={cartLines}
+      total={cartTotal}
+      drawer={agg.drawer}
+      actor={user}
+      onClose={() => setCheckoutOpen(false)}
+      onConfirm={(sale, adjust, result) => {
+        writeEntry(eventId, sale);
+        if (adjust) writeEntry(eventId, adjust);
+        setCart({});
+        setCheckoutOpen(false);
+        setChangeResult(result);
+        if (soundOn) confirmBeep();
+        setNotice(`会計を記録しました（${yen(sale.total ?? 0)}）`);
+      }}
+    />
+  )}
+  {changeResult && user && eventId && (
+    <ChangeScreen
+      result={changeResult}
+      onClose={() => setChangeResult(null)}
+      onCorrect={(adjust) => {
+        writeEntry(eventId, adjust);
+        setNotice('お釣り差額を調整として記録しました');
+      }}
+    />
+  )}
+  {reserveOpen && user && eventId && (
+    <ReserveScreen
+      users={dialogUsers}
+      actor={user}
+      onClose={() => setReserveOpen(false)}
+      onConfirm={(e) => {
+        writeEntry(eventId, e);
+        setReserveOpen(false);
+        setNotice('準備金を記録しました');
+      }}
+    />
+  )}
+  {withdrawOpen && user && eventId && (
+    <WithdrawScreen
+      users={dialogUsers}
+      actor={user}
+      drawer={agg.drawer}
+      agg={agg}
+      onClose={() => setWithdrawOpen(false)}
+      onConfirm={(e) => {
+        writeEntry(eventId, e);
+        setWithdrawOpen(false);
+        setNotice('出金を記録しました');
+      }}
+    />
+  )}
+  {adjustOpen && user && eventId && (
+    <AdjustScreen
+      users={dialogUsers}
+      actor={user}
+      drawer={agg.drawer}
+      onClose={() => setAdjustOpen(false)}
+      onConfirm={(e) => {
+        writeEntry(eventId, e);
+        setAdjustOpen(false);
+        setNotice('調整を記録しました');
+      }}
+    />
+  )}
+  {itemScreen && user && eventId && (
+    <ItemScreen
+      users={recipientUsers}
+      actor={user}
+      items={eventData.items}
+      initialKind={itemScreen === 'new-set' ? 'set' : undefined}
+      initial={itemScreen === 'new' || itemScreen === 'new-set' ? null : itemScreen}
+      onClose={() => setItemScreen(null)}
+      onSave={(item) => {
+        writeItem(eventId, item, mode ?? undefined);
+        setItemScreen(null);
+        setNotice('頒布物を保存しました');
+      }}
+    />
+  )}
+  {eventScreenOpen && (
+    <EventScreen
+      events={eventsState.events.filter((e) => !e.archived)}
+      sharedCatalog={isYakiri}
+      onClose={() => setEventScreenOpen(false)}
+      onCreate={createEvent}
+    />
+  )}
+  {cancelTarget && user && eventId && (
+    <FullScreen code="C07CA" title="記録取消確認" onClose={() => setCancelTarget(null)}>
+      <ScreenBody>
+        <Typography>
+          {ENTRY_LABEL[cancelTarget.type]} {yen(entryAmount(cancelTarget))}
+          {entryDetail(cancelTarget) ? `（${entryDetail(cancelTarget)}）` : ''}
+        </Typography>
+      </ScreenBody>
+      <ScreenNote>
+        取消は逆仕訳として記録され、元の記録は履歴に残ります。在庫・レジ金・売上は自動で戻ります。
+        {(cancelTarget.type === 'transfer-out' || cancelTarget.type === 'transfer-in') &&
+          ' モード間受け渡しのため、相手モードのペア記録も同時に取り消されます。'}
+      </ScreenNote>
+      <ScreenActions>
+        <Button onClick={() => setCancelTarget(null)}>やめる</Button>
+        <Button
+          color="error"
+          variant="contained"
+          className="tbtn-set-blink"
+          onClick={() => {
+            const paired = cancelEntry(eventId, cancelTarget, user);
+            setCancelTarget(null);
+            setNotice(paired ? 'ペア両方を取り消しました' : '取り消しました');
+          }}
+        >
+          取り消す
+        </Button>
+      </ScreenActions>
+    </FullScreen>
+  )}
+  {modeAddOpen && (
+    <ModeAddScreen
+      existingLabels={modesList.map((m) => m.label)}
+      onClose={() => setModeAddOpen(false)}
+      onSave={(name) => {
+        const result = addMode(name);
+        if (!result.ok) return result.error;
+        setModeAddOpen(false);
+        setPendingMode(result.mode.id);
+        setSetupStep('mode');
+        setNotice(`モード「${result.mode.label}」を追加しました`);
+        return '';
+      }}
+    />
+  )}
+  {userNameScreen && mode && (
+    <UserNameScreen
+      title="ユーザー編集"
+      initialName={userNameScreen.target?.name ?? ''}
+      existingNames={allSavedNames}
+      excludeName={userNameScreen.target?.name}
+      initialModes={
+        userNameScreen.target
+          ? membershipModesOf(
+              Object.fromEntries(modeIds.map((m) => [m, usersByMode[m].users])),
+              mode,
+              userNameScreen.target,
+              modeIds,
+            )
+          : [mode]
+      }
+      onClose={() => setUserNameScreen(null)}
+      onSave={async (name, modes) => {
+        if (userNameScreen.target) {
+          await editUser(userNameScreen.target, name, modes);
+        } else {
+          await addUser(name, modes, userNameScreen.selectAfter);
+        }
+      }}
+    />
+  )}
+  {userManageOpen && mode && (
+    <UserManageScreen
+      mode={mode}
+      users={usersState.users}
+      usersByMode={Object.fromEntries(modeIds.map((m) => [m, usersByMode[m].users]))}
+      existingNames={allSavedNames}
+      onClose={closeUserManage}
+      onAdd={(name, modes) => addUser(name, modes, false)}
+      onRename={async (u, name, modes) => {
+        // 自分を除外したら管理画面に滞留せず、ユーザー選択へ戻す
+        if (await editUser(u, name, modes)) setUserManageOpen(false);
+      }}
+    />
+  )}
+  {transferOpen && user && eventId && mode && currentEvent && (
+    <TransferScreen
+      users={transferUsers}
+      actor={user}
+      drawer={agg.drawer}
+      agg={agg}
+      fromMode={mode}
+      counterparts={transferCounterparts}
+      onClose={() => setTransferOpen(false)}
+      onConfirm={(target, counts, toMode, toEvent, note) => {
+        writeTransferPair({
+          fromMode: mode,
+          fromEventId: eventId,
+          fromEventName: currentEvent.name,
+          toMode,
+          toEventId: toEvent.id,
+          toEventName: toEvent.name,
+          target,
+          actor: user,
+          counts,
+          note: note || undefined,
+        });
+        setTransferOpen(false);
+        setNotice(
+          `${target} の配分 ${yen(countsTotal(counts))} を${modeLabel(toMode)}「${toEvent.name}」へ受け渡しました`,
+        );
+      }}
+    />
+  )}
+  {settlementPay?.method === 'withdraw' && user && eventId && (
+    <WithdrawScreen
+      users={dialogUsers}
+      actor={user}
+      drawer={agg.drawer}
+      agg={agg}
+      settlement={{ target: settlementPay.user, counts: settlementPay.counts }}
+      onClose={() => setSettlementPay(null)}
+      onConfirm={(e) => {
+        writeEntry(eventId, e);
+        setSettlementPay(null);
+        setNotice(
+          `${settlementPay.user} への精算支払い ${yen(countsTotal(e.counts))} を記録しました`,
+        );
+      }}
+    />
+  )}
+  {settlementPay?.method === 'transfer' && user && eventId && mode && currentEvent && (
+    <TransferScreen
+      users={transferUsers}
+      actor={user}
+      drawer={agg.drawer}
+      agg={agg}
+      fromMode={mode}
+      counterparts={transferCounterparts}
+      settlement={{ target: settlementPay.user, counts: settlementPay.counts }}
+      onClose={() => setSettlementPay(null)}
+      onConfirm={(target, counts, toMode, toEvent, note) => {
+        writeTransferPair({
+          fromMode: mode,
+          fromEventId: eventId,
+          fromEventName: currentEvent.name,
+          toMode,
+          toEventId: toEvent.id,
+          toEventName: toEvent.name,
+          target,
+          actor: user,
+          counts,
+          note: note || undefined,
+        });
+        setSettlementPay(null);
+        setNotice(
+          `${target} の配分 ${yen(countsTotal(counts))} を${modeLabel(toMode)}「${toEvent.name}」へ受け渡しました`,
+        );
+      }}
+    />
+  )}
+    </>
+  );
+
+  const screenKey = effectiveStep ?? tab;
+  // 走査遷移の対象キー: サブ画面の種類まで含めて画面の同一性を表す
+  const scanKey = subScreenOpen
+    ? [
+        'sub',
+        checkoutOpen ? 'checkout' : '',
+        changeResult ? 'change' : '',
+        reserveOpen ? 'reserve' : '',
+        withdrawOpen ? 'withdraw' : '',
+        adjustOpen ? 'adjust' : '',
+        transferOpen ? 'transfer' : '',
+        settlementPay ? `settlement-${settlementPay.method}` : '',
+        itemScreen
+          ? `item-${itemScreen === 'new' || itemScreen === 'new-set' ? itemScreen : itemScreen.id}`
+          : '',
+        eventScreenOpen ? 'event' : '',
+        cancelTarget ? `cancel-${cancelTarget.id}` : '',
+        userNameScreen ? 'user-name' : '',
+        userManageOpen ? 'user-manage' : '',
+        modeAddOpen ? 'mode-add' : '',
+      ].join(':')
+    : screenKey;
+  const renderShell = () => (
+    <Box
+      className="tapp-shell"
+      sx={{
+        backgroundColor: TIMS.bezel,
+        p: { xs: 0, sm: 1.5 },
+        display: 'flex',
+        justifyContent: 'center',
+      }}
+    >
+      <Box
+        className="tapp-panel"
+        sx={{
+          flex: 1,
+          minWidth: 0,
+          maxWidth: { xs: '100%', sm: 1180 },
+          display: 'flex',
+          flexDirection: 'column',
+          backgroundColor: TIMS.bg,
+          overflow: 'hidden',
+          position: 'relative',
+          filter: `brightness(${BRIGHTNESS_LEVELS[brightnessIdx]})`,
+        }}
+      >
+        {/* 上部帯（exe TopPanel_Digital 800x63 の要素配置:
+            左224=通告等のボタン域→ユーザー/イベント表示、区切り線2px@224、
+            時刻ブロック224-389（時分秒＋速度/キロ程の位置→売上/会計数）、
+            区切り線@389、灰色パネル176x20x2段@508、初期選択54x55@746） */}
+        <Box component="header" className="ttop-band">
+          <Box className="ttop-left">
+            <Box className="ttop-row">
+              <span className="ttop-value ttop-value-cyan">{user ?? '----'}</span>
+            </Box>
+            <Box className="ttop-row">
+              <span className="ttop-value">{currentEvent ? currentEvent.name : '----'}</span>
+            </Box>
+            <Box className="ttop-row">
+              <span className="ttop-value ttop-value-dim">
+                {mode ? (mode === 'maku' ? 'まくｩｻｧゴハまもLabo' : modeLabel(mode)) : 'モード未選択'}
+              </span>
+            </Box>
+          </Box>
+          <Box className="ttop-clock" aria-label="時刻">
+            <Box className="ttop-time">
+              {pad2(now.getHours())}<span className="ttop-colon">:</span>{pad2(now.getMinutes())}<span className="ttop-colon">:</span>{pad2(now.getSeconds())}
+            </Box>
+            <Box className="ttop-clock-sub">
+              {currentEvent ? `売上 ${yen(agg.totalSales)}` : '売上 ----'}
+            </Box>
+            <Box className="ttop-clock-sub ttop-value-dim">
+              {currentEvent ? `${agg.saleCount}会計` : '----'}
+            </Box>
+          </Box>
+          <Box className="ttop-spacer" aria-hidden="true" />
+          <Box className="ttop-panels" aria-hidden="true">
+            <Box className="ttop-panel">
+              {mode ? modeShort(mode) : 'モード未選択'}
+            </Box>
+            <Box className="ttop-panel">
+              {isDemo ? 'デモモード' : currentEvent ? currentEvent.date : 'TIMSレジ'}
+            </Box>
+          </Box>
+          <Box className="ttop-gap" aria-hidden="true" />
+          <Box className="ttop-initial">
+            <Button
+              className="tinitial-btn"
+              aria-label="初期選択（モード選択）"
+              disabled={subScreenOpen || effectiveStep === 'mode'}
+              onClick={() => {
+                setSetupFromMenu(setupComplete);
+                setSetupEventOnly(false);
+                setSetupStep('mode');
+              }}
+            >
+              <span>初期</span><span>選択</span>
+            </Button>
+          </Box>
+        </Box>
+        <ScanTransition screenKey={scanKey}>
+        {/* 画面タイトル行（画面コード＋緑タイトル）。サブ画面は自前の行を持つ */}
+        {!subScreenOpen && (
+        <Box
+          sx={{
+            flexShrink: 0,
+            display: 'flex', alignItems: 'center', gap: { xs: 1.5, md: 4 },
+            px: { xs: 1.5, md: 3 }, py: 0.25,
+            borderBottom: `1px solid ${TIMS.lineDim}`,
+          }}
+        >
+          <Typography sx={{ fontSize: 16, color: '#ffffff' }}>
+            {SCREEN_CODES[screenKey]}
+          </Typography>
+          <span className="ttitle" style={{ transform: `scaleX(${titleScale(SCREEN_TITLES[screenKey])})` }}>{SCREEN_TITLES[screenKey]}</span>
+        </Box>
+        )}
+        {/* 本文領域（サブ画面は全画面遷移） */}
+        {subScreenOpen ? (
+          <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>{renderSubScreen()}</Box>
+        ) : (
+          <>
+            <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+              {effectiveStep ? renderSetup() : renderMain()}
+            </Box>
+            {renderOperationRow()}
+          </>
+        )}
+        </ScanTransition>
+        {renderBottomBand()}
+      </Box>
+    </Box>
+  );
+
+  return renderShell();
+}

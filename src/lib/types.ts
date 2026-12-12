@@ -1,0 +1,306 @@
+export const DENOMINATIONS = [10000, 5000, 1000, 500, 100, 50, 10, 5, 1] as const;
+export type Denomination = (typeof DENOMINATIONS)[number];
+/** 金種 -> 枚数。キーは文字列化した金種 */
+export type Counts = Record<string, number>;
+
+export type BuiltinModeId = 'maku' | 'yakiri' | 'yakiri-kansai';
+/** 追加モードも含むモードID（追加分は `mode-{uuid}`） */
+export type ModeId = string;
+
+export interface ModeDef {
+  id: ModeId;
+  label: string;
+  builtin?: boolean;
+  createdAt?: number;
+}
+
+/** 初期モード定義（users は初期ユーザー名） */
+export const BUILTIN_MODES: Record<BuiltinModeId, { label: string; users: string[] }> = {
+  maku: { label: 'まくｩｻｧゴハまもLaboのLED奇想録所', users: ['まもうな', 'Azusa', '方向幕量産者', 'TS583'] },
+  // まもうな・Azusa・方向幕量産者は maku と共有ユーザー（委託頒布のため統括部にも属する）
+  yakiri: { label: '矢切ディスカッション統括部', users: ['ミチザワ', 'P', 'ひかみな', 'レイラー', 'まもうな', 'Azusa', '方向幕量産者'] },
+  // 関西支部はミチザワのみ初期登録。他の支部ユーザーはユーザー追加で足す
+  'yakiri-kansai': { label: '矢切ディスカッション関西支部', users: ['ミチザワ'] },
+};
+
+/**
+ * 矢切ディスカッションの支部グループ。統括部と関西支部は
+ * 頒布物一覧（共有カタログ）とユーザー「ミチザワ」を共有し、
+ * イベント・台帳・レジ金・精算は支部ごとに分離する。
+ */
+export const MODES = BUILTIN_MODES;
+
+export function builtinModeDefs(): ModeDef[] {
+  return (Object.keys(BUILTIN_MODES) as BuiltinModeId[]).map((id) => ({
+    id, label: BUILTIN_MODES[id].label, builtin: true,
+  }));
+}
+
+export function isBuiltinMode(mode: ModeId): mode is BuiltinModeId {
+  return mode in BUILTIN_MODES;
+}
+
+/** モード名の検証（空・重複を拒否） */
+export function validateModeName(
+  raw: string,
+  existingLabels: string[],
+): { ok: true; name: string } | { ok: false; error: string } {
+  const name = raw.trim();
+  if (!name) return { ok: false, error: 'モード名を入力してください' };
+  if (existingLabels.some((l) => l === name)) {
+    return { ok: false, error: `「${name}」は既に登録されています` };
+  }
+  return { ok: true, name };
+}
+
+export const YAKIRI_MODES: ModeId[] = ['yakiri', 'yakiri-kansai'];
+
+/** 頒布物の共有カタログを使うモードか（統括部・関西支部） */
+export function usesSharedCatalog(mode: ModeId): boolean {
+  return YAKIRI_MODES.includes(mode);
+}
+
+/** 初期モードID一覧（追加モードは store.getModes() で取得する） */
+export const ALL_MODES: ModeId[] = ['maku', 'yakiri', 'yakiri-kansai'];
+
+/**
+ * 改名の参照伝播が及ぶモード群。共有ユーザー・委託頒布・モード間受け渡しにより
+ * どのモードの台帳・頒布物にも他モードのユーザー名が現れ得るため、全モードに伝播させる。
+ * allModes には追加モードを含む現在の全モードIDを渡す。
+ */
+export function siblingModes(_mode: ModeId, allModes: ModeId[] = ALL_MODES): ModeId[] {
+  return [...allModes];
+}
+
+/** モードごとのユーザー */
+export interface UserInfo {
+  id: string;
+  name: string;
+  sortOrder: number;
+  createdAt: number;
+  updatedAt: number;
+  updatedBy: string;
+  /** 改名履歴（旧名）。他端末の保存済み選択を新名へ追随させるために使う */
+  previousNames?: string[];
+  /**
+   * モード間で同一人物として共有するユーザーのキー
+   * （ミチザワ: 統括部⇔関西支部、まもうな/Azusa/方向幕量産者: maku⇔統括部）。
+   * 共有先モードのレコードに同じ値が入り、改名は全てへ伝播する。
+   */
+  sharedKey?: string;
+  /**
+   * そのモードから除外された墓標レコード。物理削除すると初期ユーザー補完で
+   * 復活するため、除外はこの印で表す。台帳・頒布物の名前参照は残り、
+   * 集計は保存ユーザー∪台帳出現名で行うため金額は消えない。
+   */
+  excluded?: boolean;
+}
+
+export interface EventInfo {
+  id: string;
+  name: string;
+  date: string; // YYYY-MM-DD
+  createdAt: number;
+  createdBy: string;
+  archived?: boolean;
+}
+
+/** セット頒布物の構成品（既存の単品頒布物×数量） */
+export interface ItemComponent {
+  itemId: string;
+  qty: number;
+}
+
+export interface Item {
+  id: string;
+  name: string;
+  price: number;
+  /** null = 無制限。セットは構成品の残在庫から算出するため常に null で保存する */
+  stock: number | null;
+  /**
+   * 単品: 売上受取人。
+   * セット: 構成品価格が全て0円で価格比按分できない場合の受取人（フォールバック）。
+   * 通常のセット売上は構成品価格比で各構成品の受取人へ按分される。
+   */
+  recipient: string;
+  /** 'set' の場合のみセット頒布物。未設定は単品（既存データ互換） */
+  kind?: 'set';
+  /** セットの構成品（単品では未設定） */
+  components?: ItemComponent[];
+  archived?: boolean;
+  updatedAt: number;
+  updatedBy: string;
+}
+
+export function isSetItem(item: Item): boolean {
+  return item.kind === 'set';
+}
+
+/** 配列系フィールドの正規化（旧形式データ互換） */
+export function normalizeArray<T>(value: unknown): T[] {
+  if (Array.isArray(value)) return value as T[];
+  if (value && typeof value === 'object') {
+    return Object.entries(value as Record<string, unknown>)
+      .sort(([a], [b]) => Number(a) - Number(b))
+      .map(([, v]) => v as T);
+  }
+  return [];
+}
+
+export function normalizeComponents(value: unknown): ItemComponent[] {
+  const merged = new Map<string, number>();
+  for (const c of normalizeArray<ItemComponent>(value)) {
+    if (!c || typeof c.itemId !== 'string' || !c.itemId) continue;
+    const qty = Math.trunc(Number(c.qty));
+    if (!Number.isFinite(qty) || qty <= 0) continue;
+    merged.set(c.itemId, (merged.get(c.itemId) ?? 0) + qty);
+  }
+  return [...merged.entries()].map(([itemId, qty]) => ({ itemId, qty }));
+}
+
+/**
+ * 頒布物の正規化。stock 欠落＝無制限（null）として扱う（旧形式データ互換）。
+ */
+export function normalizeItem(item: Item): Item {
+  const stock = (item as { stock?: unknown }).stock;
+  const components = normalizeComponents(
+    (item as { components?: unknown }).components,
+  );
+  const isSet = item.kind === 'set' || components.length > 0;
+  return {
+    ...item,
+    stock: typeof stock === 'number' && Number.isFinite(stock) ? stock : null,
+    ...(isSet ? { kind: 'set' as const, components } : { kind: undefined, components: undefined }),
+  };
+}
+
+/** セット販売時の構成品スナップショット（在庫消費と按分の根拠） */
+export interface SaleLineComponent {
+  itemId: string;
+  name: string;
+  /** セット1点あたりの構成数量 */
+  qty: number;
+  recipient: string;
+  /** 構成品の単価（会計時点） */
+  price: number;
+  /** セット1点あたり、この構成品へ按分された金額 */
+  amount: number;
+}
+
+/** セット1点あたりの受取人別按分額（合計はセット価格と一致） */
+export interface SaleAllocation {
+  recipient: string;
+  amount: number;
+}
+
+export interface SaleLine {
+  itemId: string;
+  name: string;
+  price: number;
+  qty: number;
+  recipient: string;
+  /** セットの場合のみ: 構成品スナップショット */
+  components?: SaleLineComponent[];
+  /** セットの場合のみ: 受取人別按分（セット1点あたり） */
+  allocations?: SaleAllocation[];
+}
+
+export type EntryType =
+  | 'reserve'
+  | 'sale'
+  | 'withdraw'
+  | 'adjust'
+  | 'cancel'
+  // モード間受け渡し（任意のモード間ペア）。送出・受入のペアで記録する
+  | 'transfer-out'
+  | 'transfer-in';
+
+export interface LedgerEntry {
+  id: string;
+  type: EntryType;
+  createdAt: number;
+  /** 操作ユーザー */
+  actor: string;
+  /** 対象ユーザー（reserve / withdraw / adjust） */
+  target?: string;
+  note?: string;
+  // reserve / withdraw
+  counts?: Counts;
+  // sale
+  items?: SaleLine[];
+  total?: number;
+  received?: Counts;
+  change?: Counts;
+  // adjust: deltaCounts はレジ金への符号付きデルタ、amount は配分額への加算分。
+  // 通常 amount = sum(deltaCounts)。お釣り差額調整では deltaCounts={} で amount=差額。
+  deltaCounts?: Counts;
+  amount?: number;
+  // cancel
+  cancelsEntryId?: string;
+  // transfer-out / transfer-in: ペアを transferId で紐付ける。
+  // エントリIDは `${transferId}-out` / `${transferId}-in` と決定的にし、
+  // 取消時に相手側エントリを引かずにペア取消を書けるようにする。
+  // counts は受け渡す金種、target はその配分を受け取るユーザー。
+  transferId?: string;
+  counterpartMode?: ModeId;
+  counterpartEventId?: string;
+  counterpartEventName?: string;
+}
+
+export function emptyCounts(): Counts {
+  const c: Counts = {};
+  for (const d of DENOMINATIONS) c[String(d)] = 0;
+  return c;
+}
+
+export function normalizeCounts(c: Counts | undefined | null): Counts {
+  const out = emptyCounts();
+  if (c) {
+    for (const d of DENOMINATIONS) {
+      const v = Number(c[String(d)] ?? 0);
+      out[String(d)] = Number.isFinite(v) ? Math.trunc(v) : 0;
+    }
+  }
+  return out;
+}
+
+export function countsTotal(c: Counts | undefined | null): number {
+  if (!c) return 0;
+  let sum = 0;
+  for (const d of DENOMINATIONS) sum += d * (Number(c[String(d)]) || 0);
+  return sum;
+}
+
+export function countsPieces(c: Counts | undefined | null): number {
+  if (!c) return 0;
+  let sum = 0;
+  for (const d of DENOMINATIONS) sum += Math.abs(Number(c[String(d)]) || 0);
+  return sum;
+}
+
+export function addCounts(a: Counts, b: Counts, sign = 1): Counts {
+  const out = emptyCounts();
+  for (const d of DENOMINATIONS) {
+    out[String(d)] = (a[String(d)] || 0) + sign * (b[String(d)] || 0);
+  }
+  return out;
+}
+
+export function yen(n: number): string {
+  return `${n.toLocaleString('ja-JP')}円`;
+}
+
+/**
+ * 保存前に undefined のプロパティを再帰的に除去する（JSON保存で落ちる分を明示的に揃える）。
+ */
+export function stripUndefined<T>(value: T): T {
+  if (Array.isArray(value)) return value.map((v) => stripUndefined(v)) as T;
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) out[k] = stripUndefined(v);
+    }
+    return out as T;
+  }
+  return value;
+}
