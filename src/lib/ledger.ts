@@ -553,7 +553,7 @@ export function ledgerToJournalCsv(
   const dateStr = (ts: number) => {
     const d = new Date(ts);
     const p = (n: number) => String(n).padStart(2, '0');
-    return `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())}`;
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
   };
   const byId = new Map(entries.map((e) => [e.id, e]));
 

@@ -336,7 +336,7 @@ export function addCounts(a: Counts, b: Counts, sign = 1): Counts {
 }
 
 export function yen(n: number): string {
-  return `${n.toLocaleString('ja-JP')}円`;
+  return `${(Object.is(n,-0)?0:n).toLocaleString('ja-JP')}円`;
 }
 
 /**

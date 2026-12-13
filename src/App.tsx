@@ -134,11 +134,11 @@ const SCREEN_TITLES = {
 // 包絡なし（定振幅で即開始・即終了）、44100Hz生成。
 // タッチ音0.1秒、警告音0.2秒（exeでは警告は0.2秒無音を挟んでループ再生）。
 let audioCtx: AudioContext | null = null;
-function beep(ms = 100) {
+function beep(ms = 100, delaySec = 0) {
   try {
     audioCtx ??= new AudioContext();
     if (audioCtx.state === 'suspended') void audioCtx.resume();
-    const t0 = audioCtx.currentTime;
+    const t0 = audioCtx.currentTime + delaySec;
     const gain = audioCtx.createGain();
     // 基音・2倍音とも amp/2 = 4096/2/32767
     gain.gain.value = 4096 / 2 / 32767;
@@ -156,12 +156,21 @@ function beep(ms = 100) {
 function confirmBeep() {
   beep(200);
 }
+/** エラー音: exe音色のまま短いビープ3回連続（通常タッチ音・確定音と区別）。
+ * 押下直後のタッチ音と重ならないよう少し遅らせて鳴らす。 */
+function errorBeep() {
+  for (let i = 0; i < 3; i += 1) beep(70, 0.14 + i * 0.13);
+}
+/** 画面側からエラー音を要求する（音OFF時はApp側で無音のまま） */
+function requestErrorBeep() {
+  window.dispatchEvent(new Event('tims-error-beep'));
+}
 
 
 // ---- 全画面遷移（TIMS にはモーダルダイアログが無い） ----
 // 設定・入力・確認はすべて画面コード付きの全画面として表示する。
 // ブラウザの戻る操作は history に1段積んで受け、入力途中なら破棄確認画面を出す。
-const CLOSE_LABELS = ['キャンセル', '戻る', '閉じる', 'やめる'];
+const CLOSE_LABELS = ['キャンセル', '戻る'];
 
 // 履歴管理の根本方針: 閉じる際に history.back() は呼ばない。
 // back() は非同期トラバーサルで、差し替え遷移（ユーザー管理→編集など）では
@@ -194,10 +203,29 @@ function FullScreen(props: {
   trackDirty?: boolean;
   children: React.ReactNode;
 }) {
-  const [dirty, setDirty] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const initialSnapshotRef = useRef<string | null>(null);
+  // 未変更判定: 開いた時点の入力値スナップショットと比較する。
+  // 設定行を開いて未変更で戻る・値を元に戻す等では破棄確認を出さない。
+  const snapshot = () => {
+    const body = rootRef.current?.querySelector('[data-screen-body]');
+    if (!body) return '';
+    const clone = body.cloneNode(true) as HTMLElement;
+    clone.querySelectorAll('.tselect-screen, .talert, .tscreen-note, .tpage-nav, button')
+      .forEach((el) => el.remove());
+    const inputs = Array.from(body.querySelectorAll('input'))
+      .filter((el) => !el.closest('.tselect-screen'))
+      .map((el) => (el as HTMLInputElement).value).join('|');
+    const pressed = Array.from(body.querySelectorAll('[aria-pressed="true"]'))
+      .filter((el) => !el.closest('.tselect-screen'))
+      .map((el) => el.getAttribute('aria-label') ?? el.textContent ?? '').join('|');
+    return `${(clone.textContent ?? '').replace(/\s+/g, ' ')}#${inputs}#${pressed}`;
+  };
+  const isDirty = () => props.trackDirty !== false
+    && initialSnapshotRef.current !== null
+    && snapshot() !== initialSnapshotRef.current;
   const stateRef = useRef({ dirty: false, confirmDiscard: false, closed: false });
-  stateRef.current.dirty = dirty;
   stateRef.current.confirmDiscard = confirmDiscard;
   const onCloseRef = useRef(props.onClose);
   onCloseRef.current = props.onClose;
@@ -212,6 +240,7 @@ function FullScreen(props: {
   };
 
   useEffect(() => {
+    initialSnapshotRef.current = snapshot();
     installGlobalPopSkip();
     openFullScreens += 1;
     const entry = { timsScreen: props.code, timsId: screenIdRef.current };
@@ -225,7 +254,7 @@ function FullScreen(props: {
         // 破棄確認中の戻る = 入力画面へ戻る
         setConfirmDiscard(false);
         window.history.pushState(entry, '');
-      } else if (stateRef.current.dirty) {
+      } else if (isDirty()) {
         setConfirmDiscard(true);
         window.history.pushState(entry, '');
       } else {
@@ -259,6 +288,7 @@ function FullScreen(props: {
       <Box data-scan-screen="discard" sx={{ height: '100%', minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
         <ScreenTitleRow code="C07CB" title="入力破棄確認" />
         <ScreenBody>
+          <Alert severity="error" sx={{ mb: 1 }}>入力途中の内容は保存されません</Alert>
           <Typography>入力途中の内容があります。破棄して戻りますか？</Typography>
         </ScreenBody>
         <ScreenNote>入力に戻る場合は「入力に戻る」を押してください。</ScreenNote>
@@ -271,19 +301,16 @@ function FullScreen(props: {
   }
   return (
     <Box
+      ref={rootRef}
       sx={{ height: '100%', minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}
-      onChangeCapture={() => { if (props.trackDirty !== false) setDirty(true); }}
       onClickCapture={(e: React.MouseEvent) => {
         const btn = (e.target as HTMLElement).closest('button');
         if (!btn) return;
         // 全画面選択（Select置換）内のボタンは選択画面自身が処理する
         if (btn.closest('.tselect-screen')) return;
         const label = (btn.textContent ?? '').trim();
-        if (props.trackDirty !== false && !CLOSE_LABELS.includes(label) && btn.closest('[data-screen-body]')) {
-          setDirty(true);
-        }
         if (CLOSE_LABELS.includes(label)) {
-          if (dirty) {
+          if (isDirty()) {
             e.preventDefault();
             e.stopPropagation();
             setConfirmDiscard(true);
@@ -346,6 +373,10 @@ function useClock() {
   return now;
 }
 const pad2 = (n: number) => String(n).padStart(2, '0');
+function formatDateTime(ts: number): string {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
 
 interface Selection {
   mode: ModeId | null;
@@ -614,6 +645,8 @@ function UserMultiSelect(props: {
   );
 }
 
+// 略称は上部帯灰パネルと下部表示3行目（物理的に収まらない表示域）専用。
+// 選択画面・設定行・注記等は登録名そのまま（modeLabel）を使う
 const MODE_SHORT: Record<string, string> = {
   maku: 'まく',
   yakiri: '統括部',
@@ -742,7 +775,7 @@ function UserNameScreen(props: {
               onChangeMultiple={(values) => setModes(values as ModeId[])}
               note="所属するモードをすべて選択してください"
             >
-              {getModes().map((def) => ({ id: def.id, label: modeShort(def.id) })).map((m) => (
+              {getModes().map((def) => ({ id: def.id, label: def.label })).map((m) => (
                 <MenuItem key={m.id} value={m.id}>{m.label}</MenuItem>
               ))}
             </Select>
@@ -808,7 +841,7 @@ function UserManageScreen(props: {
     );
   }
   return (
-      <FullScreen code="C07AD" title="ユーザー管理" onClose={props.onClose}>
+      <FullScreen code="C07AD" title="ユーザー管理" trackDirty={false} onClose={props.onClose}>
         <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', p: 1, gap: 1 }}>
           <div className="ttable-wrap tpaged-list" ref={pager.ref}>
           <div className="tlist-head"><span style={{ flex: 1 }}>ユーザー</span><span>操作</span></div>
@@ -818,7 +851,7 @@ function UserManageScreen(props: {
                 key={u.id}
                 divider
                 secondaryAction={
-                  <IconButton transition aria-label={`${u.name} の名前を変更`} onClick={() => setEditing(u)}>
+                  <IconButton transition className="tedit-btn" aria-label={`${u.name} の名前を変更`} onClick={() => setEditing(u)}>
                     <EditIcon />
                   </IconButton>
                 }
@@ -836,8 +869,8 @@ function UserManageScreen(props: {
           <PageNav pager={pager} />
           <Box sx={{ flex: 1 }} />
           <Button onClick={props.onClose}>戻る</Button>
-          <Button startIcon={<PersonAddIcon />} className={props.users.length === 0 ? 'tbtn-set-blink' : undefined} onClick={() => setEditing('new')}>
-            ユーザー追加
+          <Button className={props.users.length === 0 ? 'tbtn-set-blink' : undefined} onClick={() => setEditing('new')}>
+            ＋ ユーザー追加
           </Button>
         </ScreenActions>
       </FullScreen>
@@ -900,7 +933,7 @@ interface ChangeResult {
  * 数量設定画面（レジで頒布物を押すと開く全画面）。
  * 初期値はカート内数量（無ければ1）。−＋増減とテンキー直接入力、
  * 単価×数量の小計表示。在庫上限（セット構成品競合含む）超過は
- * 警告して設定不可。0個で設定するとカートから外れる。
+ * 警告して設定不可。0点で設定するとカートから外れる。
  */
 function QuantityScreen(props: {
   item: Item;
@@ -920,8 +953,8 @@ function QuantityScreen(props: {
       setDisabled={over}
       note={
         props.maxQty === null
-          ? '在庫は無制限です。0個で設定するとカートから外れます。'
-          : `在庫上限は${props.maxQty}点です。0個で設定するとカートから外れます。`
+          ? '在庫は無制限です。0点で設定するとカートから外れます。'
+          : `在庫上限は${props.maxQty}点です。0点で設定するとカートから外れます。`
       }
       onClose={props.onClose}
       onSet={() => props.onSet(qty)}
@@ -1056,6 +1089,7 @@ function CartConfirmScreen(props: {
                       <Button
                         size="small"
                         className="tbtn-immediate"
+                        color="error"
                         aria-label={`${l.name}をカートから削除`}
                         onClick={(e: React.MouseEvent) => {
                           e.stopPropagation();
@@ -1086,7 +1120,7 @@ function CartConfirmScreen(props: {
         <PageNav pager={pager} />
         <Box sx={{ flex: 1 }} />
         <Button
-          color="inherit"
+          color="error"
           disabled={props.lines.length === 0}
           onClick={props.onClear}
         >
@@ -1142,11 +1176,13 @@ function CheckoutScreen(props: {
 
   const confirm = () => {
     if (receivedTotal < props.total) {
+      requestErrorBeep();
       setConfirmWarning('shortage');
       return;
     }
     if (suggestion === null && confirmWarning !== 'change') {
       // お釣りをちょうど作れない場合も確定押下で警告し、もう一度押すと確定する
+      requestErrorBeep();
       setConfirmWarning('change');
       return;
     }
@@ -1359,7 +1395,7 @@ function ReserveScreen(props: {
               />
               <TextSettingField
                 label="メモ" code="C07AF" title="メモ設定" fieldLabel="メモ（任意）"
-                emptyText="（なし）" allowEmpty separator
+                emptyText="（未入力）" allowEmpty separator
                 value={note} onChange={setNote}
               />
             </div>
@@ -1455,7 +1491,7 @@ function WithdrawScreen(props: {
               />
               <TextSettingField
                 label="メモ" code="C07BA" title="メモ設定" fieldLabel="メモ（任意）"
-                emptyText="（なし）" allowEmpty separator
+                emptyText="（未入力）" allowEmpty separator
                 value={note} onChange={setNote}
               />
             </div>
@@ -1486,7 +1522,7 @@ function WithdrawScreen(props: {
         ? <ConfirmGuide action="次へ" />
         : <ConfirmGuide action={props.settlement ? `${yen(amount)} の支払いを記録` : `${yen(amount)} を出金`} />}
       <ScreenNote>
-        {target} の{props.settlement ? '配分残高' : '出金可能額'}: <b>{yen(props.settlement ? allocation : withdrawable)}</b>
+        {target} の{props.settlement ? '配分残高' : '出金可能額'}：<b>{yen(props.settlement ? allocation : withdrawable)}</b>
       </ScreenNote>
       {/* 警告は高さ予算のため同時表示せず、優先度順に1つだけ出す */}
       {step === 1 && props.settlement && amount !== allocation ? (
@@ -1610,7 +1646,7 @@ function AdjustScreen(props: {
               />
               <TextSettingField
                 label="メモ" code="C07BB" title="メモ設定" fieldLabel="メモ（任意）"
-                emptyText="（なし）" allowEmpty separator
+                emptyText="（未入力）" allowEmpty separator
                 value={note} onChange={setNote}
               />
             </div>
@@ -1808,7 +1844,7 @@ function TransferScreen(props: {
           />
               <TextSettingField
                 label="メモ" code="C07BF" title="メモ設定" fieldLabel="メモ（任意）"
-                emptyText="（なし）" allowEmpty separator
+                emptyText="（未入力）" allowEmpty separator
                 value={note} onChange={setNote}
               />
             </div>
@@ -1839,7 +1875,7 @@ function TransferScreen(props: {
         ? <ConfirmGuide action="次へ" />
         : <ConfirmGuide action={`${yen(amount)} を受け渡す`} />}
       <ScreenNote>
-        両モードにペアで記録します。{target} の{props.settlement ? '配分残高' : '出金可能額'}: <b>{yen(props.settlement ? allocation : withdrawable)}</b>
+        両モードにペアで記録します。{target} の{props.settlement ? '配分残高' : '出金可能額'}：<b>{yen(props.settlement ? allocation : withdrawable)}</b>
       </ScreenNote>
       {/* 警告は高さ予算のため同時表示せず、優先度順に1つだけ出す */}
       {step === 1 && counterpartEvents.length === 0 ? (
@@ -1935,7 +1971,7 @@ function ItemScreen(props: {
   const [pendingName, setPendingName] = useState('');
   const [pendingStock, setPendingStock] = useState(0);
   const [pendingQty, setPendingQty] = useState<Record<string, number>>({});
-  // 構成品候補: 単品のみ（入れ子セット不可）。選択済みの保管品も保持のため含める
+  // 構成品候補: 単品のみ（入れ子セット不可）。選択済みのアーカイブ済み品も保持のため含める
   const candidates = props.items.filter(
     (i) => !isSetItem(i) && i.id !== props.initial?.id &&
       (!i.archived || (props.initial?.components ?? []).some((c) => c.itemId === i.id)),
@@ -2215,7 +2251,7 @@ function ItemScreen(props: {
                   return (
                     <tr key={item.id} className={qty > 0 ? 'tset-selected' : undefined}>
                       <td>
-                        <span className="tset-name">{item.name}{item.archived ? '（保管中）' : ''}</span>
+                        <span className="tset-name">{item.name}{item.archived ? '（アーカイブ済み）' : ''}</span>
                       </td>
                       <td className="num">{yen(item.price)}</td>
                       <td className="ctr">
@@ -2256,7 +2292,8 @@ function EventScreen(props: {
   onClose: () => void;
   onCreate: (name: string, date: string, copyFromId: string | null) => void;
 }) {
-  const today = new Date().toISOString().slice(0, 10);
+  const nowLocal = new Date();
+  const today = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`; // UTCではなく端末の暦日
   const [name, setName] = useState('');
   const [date, setDate] = useState(today);
   const [copyFrom, setCopyFrom] = useState<string>('');
@@ -2271,7 +2308,7 @@ function EventScreen(props: {
   ).length;
   const copyLoading = copyFrom !== '' && copyData !== null && !copyData.loaded;
   return (
-    <FullScreen code="C07AE" title="イベントを作成" onClose={props.onClose}>
+    <FullScreen code="C07AE" title="イベント作成" onClose={props.onClose}>
       <ScreenBody>
         <div className="tsetting-table-wrap">
           <div className="tsetting-table">
@@ -2303,7 +2340,7 @@ function EventScreen(props: {
           </div>
           {props.sharedCatalog ? (
             <TableNote>
-              ※頒布物一覧は統括部と関西支部で共通（共有カタログ）のため、
+              ※頒布物一覧は矢切ディスカッション統括部と矢切ディスカッション関西支部で共通（共有カタログ）のため、
               イベント作成時のコピーは不要です。在庫の残数はこのイベントの
               売上から別々に計算されます。
             </TableNote>
@@ -2445,20 +2482,26 @@ export default function App() {
   // ボタン押下で TIMS 風ビープ（タッチパネルの操作音）
   useEffect(() => {
     if (!soundOn) return;
-    const onDown = (e: PointerEvent) => {
-      const el = e.target as HTMLElement | null;
-      if (el?.closest('button, [role="button"]')) beep();
+    const pressSound = (target: EventTarget | null) => {
+      const btn = (target as HTMLElement | null)?.closest('button, [role="button"]');
+      if (!btn) return;
+      // 無効ボタン押下はエラー音（3回）、通常はタッチ音
+      if (btn.getAttribute('aria-disabled') === 'true') errorBeep();
+      else beep();
     };
+    const onDown = (e: PointerEvent) => pressSound(e.target);
     const onKey = (e: KeyboardEvent) => {
       if (e.repeat || (e.key !== 'Enter' && e.key !== ' ')) return;
-      const el = e.target as HTMLElement | null;
-      if (el?.closest('button, [role="button"]')) beep();
+      pressSound(e.target);
     };
+    const onErrorBeep = () => errorBeep();
+    window.addEventListener('tims-error-beep', onErrorBeep);
     document.addEventListener('pointerdown', onDown, true);
     document.addEventListener('keydown', onKey, true);
     return () => {
       document.removeEventListener('pointerdown', onDown, true);
       document.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('tims-error-beep', onErrorBeep);
     };
   }, [soundOn]);
 
@@ -2576,10 +2619,10 @@ export default function App() {
   );
   const itemsPager = usePager(
     eventData.items.filter((i) => showArchived || !i.archived).length,
-    56, // 実測域は見出し行の下なので予約なし
+    64, // 実測域は見出し行の下なので予約なし
   );
-  const historyPager = usePager(eventData.entries.length, 56); // 実測域は見出し行の下
-  const cashPager = usePager(users.length, 52, { reservedHeight: 26 });
+  const historyPager = usePager(eventData.entries.length, 64); // 実測域は見出し行の下
+  const cashPager = usePager(users.length, 64, { reservedHeight: 26 });
   // 集計はセクション単位ページング（高さ測定用にダミーcountで使う）
   const summaryPagerRaw = usePager(9999, 1);
 
@@ -2699,7 +2742,7 @@ export default function App() {
     writeEvent(mode, ev);
     if (copyFromId && !usesSharedCatalog(mode)) {
       const sourceItems = getItemsOf(copyFromId, mode);
-      // 保管中の構成品も、コピー対象セットから参照されていれば一緒にコピーする
+      // アーカイブ済みの構成品も、コピー対象セットから参照されていれば一緒にコピーする
       const referencedIds = new Set(
         sourceItems.filter((i) => !i.archived && isSetItem(i))
           .flatMap((i) => (i.components ?? []).map((c) => c.itemId)),
@@ -2751,11 +2794,16 @@ export default function App() {
   // エラー風表示（exe案内データ未設定エラー様式: 赤帯・白文字）
   const noItems = eventData.loaded && eventData.items.filter((i) => !i.archived).length === 0;
   const lowCash = isLowCash(agg, eventData.loaded, progress.complete);
+  const lowCashPrevRef = useRef<boolean | null>(null);
+  useEffect(() => {
+    // レジ金不足に「なった」時点でエラー音（初期表示では鳴らさない）
+    if (lowCashPrevRef.current === false && lowCash) requestErrorBeep();
+    lowCashPrevRef.current = lowCash;
+  }, [lowCash]);
 
   // ---------- セットアップ画面 ----------
   const renderSetup = () => (
     <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', width: '100%', px: { xs: 1, md: 2 }, py: 1 }}>
-      {isDemo && <Alert severity="demo" sx={{ mb: 1 }}>デモモード</Alert>}
       {effectiveStep === 'mode' && (
         <>
         <Box ref={setupModePager.ref} sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
@@ -2816,7 +2864,7 @@ export default function App() {
                         transition
                         aria-label={`${u.name} の名前を変更`}
                         onClick={() => setUserNameScreen({ target: u, selectAfter: false })}
-                        sx={{ position: 'absolute', top: 4, right: 4 }}
+                        className="tedit-btn tuser-edit-btn" sx={{ position: 'absolute', top: 4, right: 4 }}
                       >
                         <EditIcon />
                       </IconButton>
@@ -2951,10 +2999,9 @@ export default function App() {
           <Button
             variant="contained"
             className={eventsState.events.filter((e) => !e.archived).length === 0 ? 'tbtn-set-blink' : undefined}
-            startIcon={<AddIcon />}
             onClick={() => setEventScreenOpen(true)}
           >
-            イベントを作成
+            ＋ イベントを作成
           </Button>
         )}
         <Button
@@ -3020,12 +3067,12 @@ export default function App() {
         <Box className="tmsg-row">
           <span className={syncLabel.cls}>{syncLabel.text}</span>
         </Box>
-        <Box className="tmsg-row">
-          {[
-            mode ? modeShort(mode) : '',
-            user ?? '',
-            currentEvent?.name ?? '',
-          ].filter(Boolean).join('・')}
+        <Box className="tmsg-row tmsg-context" title={[mode ? modeShort(mode) : '', user ?? '', currentEvent?.name ?? ''].filter(Boolean).join('・')}>
+          {mode && <span className="tmsg-context-fixed">{modeShort(mode)}</span>}
+          {mode && (user || currentEvent) && <span className="tmsg-context-sep">・</span>}
+          {user && <span className="tmsg-context-fixed">{user}</span>}
+          {user && currentEvent && <span className="tmsg-context-sep">・</span>}
+          {currentEvent && <span className="tmsg-context-event">{currentEvent.name}</span>}
         </Box>
       </Box>
       <Button
@@ -3062,10 +3109,10 @@ export default function App() {
   // 金種提案・他モード1件）約350pxを引いた残りを22px行で割る
   const summaryUsers = orderUsersSelfFirst(users, user);
   const summaryItemRows = Object.values(agg.items);
-  const summaryTableRows = Math.max(2, Math.floor((summaryPagerRaw.height - 190) / 25));
+  const summaryTableRows = Math.max(2, Math.floor((summaryPagerRaw.height - 190) / 26));
   const summaryUserItemRows = Math.max(
     1,
-    Math.floor((summaryPagerRaw.height - (summaryPagerRaw.width < 600 ? 350 : 210)) / 22),
+    Math.floor((summaryPagerRaw.height - (summaryPagerRaw.width < 600 ? 350 : 210)) / 25),
   );
   // 他モードに残っている配分（全体分。ユーザー画面ではその人の分だけ出す）
   const summaryOtherRows = otherModeAggregates.flatMap(({ mode: m, aggregates }) =>
@@ -3120,19 +3167,10 @@ export default function App() {
   const renderMain = () => (
     <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
       <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', width: '100%', maxWidth: 1180, mx: 'auto', px: 1, py: 1 }}>
-        {isDemo && (
-          <Alert
-            severity="demo"
-            sx={{ mb: 1, flexShrink: 0 }}
-            action={<Button size="small" onClick={() => { resetDemo(); setCart({}); setNotice('デモデータを初期化しました'); }}>初期化</Button>}
-          >
-            デモモードです。本データとは分離して、この端末内だけで動作します。
-          </Alert>
-        )}
         {tab === 'menu' && (
           // 機能一覧（exe C00AA 車掌メニュー: 240x65ボタンの格子）
           <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
-          <Grid container spacing={1}>
+          <Grid container spacing={1} className="tmenu-grid">
             {([
               { label: 'レジ', onClick: () => setTab('register') },
               { label: '頒布物', onClick: () => setTab('items') },
@@ -3144,10 +3182,16 @@ export default function App() {
                 label: 'イベント選択',
                 onClick: () => { setSetupFromMenu(true); setSetupEventOnly(true); setSetupStep('event'); },
               },
-            ] as { label: string; onClick: () => void }[]).map((item) => (
+              ...(isDemo ? [{
+                label: 'デモ初期化',
+                danger: true,
+                onClick: () => { resetDemo(); setCart({}); setNotice('デモデータを初期化しました'); },
+              }] : []),
+            ] as { label: string; danger?: boolean; onClick: () => void }[]).map((item) => (
               <Grid key={item.label} size={{ xs: 6, md: 4 }}>
                 <Button
                   fullWidth
+                  color={item.danger ? 'error' : undefined}
                   onClick={() => blinkThen(item.onClick)}
                   sx={{ minHeight: { xs: 64, md: 88 }, fontSize: 16 }}
                 >
@@ -3213,7 +3257,7 @@ export default function App() {
                 >
                   <span>合計</span>
                   <span className="tregister-total-amount">{yen(cartTotal)}</span>
-                  {cartCount > 0 && <span>（{cartCount}点）</span>}
+                  <span>（{cartCount}点）</span>
                 </div>
                 <Button
                   variant="contained"
@@ -3235,7 +3279,7 @@ export default function App() {
             <Paper variant="outlined" sx={{ overflow: 'hidden', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
             <div className="tlist-head"><span style={{ flex: 1 }}>頒布物</span><span>操作</span></div>
             <Box ref={itemsPager.ref} className="tpaged-list">
-            <List className="trows-56">
+            <List className="trows-64">
               {visibleItems.length === 0 && (
                 <ListItem><ListItemText primary="頒布物未登録　頒布物画面から登録してください" /></ListItem>
               )}
@@ -3254,7 +3298,7 @@ export default function App() {
                     divider
                     secondaryAction={
                       <Stack direction="row">
-                        <IconButton transition onClick={() => setItemScreen(item)}><EditIcon /></IconButton>
+                        <IconButton transition className="tedit-btn" aria-label={`${item.name}を編集`} onClick={() => setItemScreen(item)}><EditIcon /></IconButton>
                         <Button
                           size="small"
                           onClick={() => {
@@ -3266,7 +3310,7 @@ export default function App() {
                             setNotice(item.archived ? 'アーカイブを解除しました' : 'アーカイブしました');
                           }}
                         >
-                          {item.archived ? '解除' : '保管'}
+                          {item.archived ? '解除' : 'アーカイブ'}
                         </Button>
                       </Stack>
                     }
@@ -3274,16 +3318,8 @@ export default function App() {
                     <ListItemText
                       primary={`${item.name}${isSetItem(item) ? '（セット）' : ''}${item.archived ? '（アーカイブ済み）' : ''}`}
                       secondary={isSetItem(item)
-                        ? `${yen(item.price)} / 受取: ${itemRecipients(item).join('・')} / 構成: ${componentNames} / ${
-                            remaining === null ? '在庫無制限' : `残り${remaining}セット`
-                          } / 販売 ${sold?.soldQty ?? 0}点 ${yen(sold?.soldAmount ?? 0)}`
-                        : `${yen(item.price)} / 受取: ${itemRecipients(item).join('・')} / ${
-                            remaining === null ? '在庫無制限' : `残り${remaining}（初期${item.stock}）`
-                          } / 販売 ${sold?.soldQty ?? 0}点 ${yen(sold?.soldAmount ?? 0)}${
-                            (sold?.consumedQty ?? 0) > 0
-                              ? ` / セット消費 ${sold?.consumedQty}点`
-                              : ''
-                          }`}
+                        ? `${yen(item.price)}・受取 ${itemRecipients(item).join('・')}・構成 ${componentNames}・${remaining === null ? '在庫無制限' : `残り${remaining}セット`}・販売 ${sold?.soldQty ?? 0}点 ${yen(sold?.soldAmount ?? 0)}`
+                        : `${yen(item.price)}・受取 ${itemRecipients(item).join('・')}・${remaining === null ? '在庫無制限' : `残り${remaining}（初期${item.stock}）`}・販売 ${sold?.soldQty ?? 0}点 ${yen(sold?.soldAmount ?? 0)}${(sold?.consumedQty ?? 0) > 0 ? `・セット消費 ${sold?.consumedQty}点` : ''}`}
                     />
                   </ListItem>
                 );
@@ -3297,12 +3333,12 @@ export default function App() {
             <Box className="toperation-row toperation-compact titems-actions">
               <PageNav pager={itemsPager} />
               <Box sx={{ flex: 1 }} />
-              <ToggleButton checked={showArchived} label="アーカイブ済みも表示" onChange={setShowArchived} />
-              <Button startIcon={<AddIcon />} onClick={() => setItemScreen('new-set')}>
-                セットを登録
+              <ToggleButton checked={showArchived} label={showArchived ? 'アーカイブ済み表示中' : 'アーカイブ済みも表示'} onChange={setShowArchived} />
+              <Button onClick={() => setItemScreen('new-set')}>
+                ＋ セットを登録
               </Button>
-              <Button variant="contained" className={visibleItems.length === 0 ? 'tbtn-set-blink' : undefined} startIcon={<AddIcon />} onClick={() => setItemScreen('new')}>
-                頒布物を登録
+              <Button variant="contained" className={visibleItems.length === 0 ? 'tbtn-set-blink' : undefined} onClick={() => setItemScreen('new')}>
+                ＋ 頒布物を登録
               </Button>
             </Box>
           </Stack>
@@ -3352,7 +3388,7 @@ export default function App() {
                       const others = otherModeAggregates
                         .filter(({ latest }) => latest && (latest.agg.users[u]?.allocation ?? 0) !== 0)
                         .map(({ mode: m, latest }) =>
-                          `${modeLabel(m)}「${latest!.event.name}」残 ${yen(latest!.agg.users[u].allocation)}`);
+                          `他モード残 ${yen(latest!.agg.users[u].allocation)}（${modeLabel(m)}「${latest!.event.name}」）`);
                       const detail =
                         `準備金 ${yen(st?.reserve ?? 0)}・売上 ${yen(st?.sales ?? 0)}・出金済 ${yen(st?.withdrawn ?? 0)}・調整 ${yen(st?.adjust ?? 0)}` +
                         (((st?.transferredIn ?? 0) !== 0 || (st?.transferredOut ?? 0) !== 0)
@@ -3392,7 +3428,7 @@ export default function App() {
             <Paper variant="outlined" sx={{ overflow: 'hidden', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
             <div className="tlist-head"><span style={{ flex: 1 }}>記録（{eventData.entries.length}件）</span><span>操作</span></div>
             <Box ref={historyPager.ref} className="tpaged-list">
-            <List className="trows-56">
+            <List className="trows-64">
               {[...eventData.entries].reverse().slice(historyPager.start, historyPager.end).map((e) => {
                 const cancelled = agg.cancelledIds.has(e.id);
                 return (
@@ -3420,9 +3456,9 @@ export default function App() {
                           {cancelled && <Typography variant="body1" sx={{ color: TIMS.red }}>取消済み</Typography>}
                         </Stack>
                       }
-                      secondary={`${new Date(e.createdAt).toLocaleString('ja-JP')} / 操作: ${e.actor}${
-                        e.target ? ` / 対象: ${e.target}` : ''
-                      }${entryDetail(e) ? ` / ${entryDetail(e)}` : ''}`}
+                      secondary={`${formatDateTime(e.createdAt)}・操作 ${e.actor}${
+                        e.target ? `・対象 ${e.target}` : ''
+                      }${entryDetail(e) ? `・${entryDetail(e)}` : ''}`}
                     />
                   </ListItem>
                 );
@@ -3436,8 +3472,8 @@ export default function App() {
             <Box className="toperation-row">
               <PageNav pager={historyPager} />
               <Box sx={{ flex: 1 }} />
-              <Button startIcon={<DownloadIcon />} onClick={downloadCsv} disabled={eventData.entries.length === 0}>
-                複式簿記CSV
+              <Button className="tcsv-btn" onClick={downloadCsv} disabled={eventData.entries.length === 0}>
+                ↓ 複式簿記CSV
               </Button>
             </Box>
           </Stack>
@@ -3467,7 +3503,7 @@ export default function App() {
                     {allocation === 0 && '（支払い済み）'}
                   </Typography>
                   <Typography variant="body2" color="text.secondary" className="tsummary-overall" sx={{ mb: 1 }}>
-                    全体: 総売上 {yen(agg.totalSales)}（{agg.saleCount}会計）　レジ金 {yen(agg.drawerTotal)}　未払い配分 {yen(progress.unpaidTotal)}
+                    全体：総売上 {yen(agg.totalSales)}（{agg.saleCount}会計）　レジ金 {yen(agg.drawerTotal)}　未払い配分 {yen(progress.unpaidTotal)}
                     {progress.overpaidTotal > 0 && (
                       <span style={{ color: TIMS.red }}>　渡し過ぎ {yen(progress.overpaidTotal)}</span>
                     )}
@@ -3489,7 +3525,7 @@ export default function App() {
                             {itemRows.length === 0 && (
                               <tr><td colSpan={3}>まだ販売がありません</td></tr>
                             )}
-                            <tr className="ttotal"><td>売上合計</td><td /><td className="num">{yen(st?.sales ?? 0)}</td></tr>
+                            <tr className="ttotal"><td>売上合計（このユーザー分）</td><td /><td className="num">{yen(st?.sales ?? 0)}</td></tr>
                           </tbody>
                         </table>
                       </div>
@@ -3508,7 +3544,7 @@ export default function App() {
                             </tr>
                             <tr>
                               <td className="col-summary-label">出金</td>
-                              <td className="num col-amount">-{yen(st?.withdrawn ?? 0)}</td>
+                              <td className="num col-amount">{yen(-(st?.withdrawn ?? 0))}</td>
                               <td className="col-summary-label">調整</td>
                               <td className="num col-amount">{yen(st?.adjust ?? 0)}</td>
                             </tr>
@@ -3517,7 +3553,7 @@ export default function App() {
                                 <td className="col-summary-label">モード間受入</td>
                                 <td className="num col-amount">{yen(st?.transferredIn ?? 0)}</td>
                                 <td className="col-summary-label">モード間送出</td>
-                                <td className="num col-amount">-{yen(st?.transferredOut ?? 0)}</td>
+                                <td className="num col-amount">{yen(-(st?.transferredOut ?? 0))}</td>
                               </tr>
                             )}
                             <tr className="ttotal">
@@ -3539,7 +3575,7 @@ export default function App() {
                       </Typography>
                       <div className="tsummary-denom">
                         {proposedParts.length === 0
-                          ? 'なし'
+                          ? '（未入力）'
                           : proposedParts.map((d) => (
                             <span key={d} className="tsummary-denom-part">
                               {d.toLocaleString()}円×{normalizeCounts(proposed)[String(d)]}
@@ -3682,7 +3718,7 @@ export default function App() {
           </Stack>
         )}
         {!eventData.loaded && (
-          <ScreenNote sx={{ mt: 'auto' }}>データを読み込み中…</ScreenNote>
+          <ScreenNote>データを読み込み中…</ScreenNote>
         )}
       </Box>
 
@@ -3812,8 +3848,9 @@ export default function App() {
     />
   )}
   {cancelTarget && user && eventId && (
-    <FullScreen code="C07CA" title="記録取消確認" onClose={() => setCancelTarget(null)}>
+    <FullScreen code="C07CA" title="記録取消確認" trackDirty={false} onClose={() => setCancelTarget(null)}>
       <ScreenBody>
+        <Alert severity="error" sx={{ mb: 1 }}>この記録を取り消します</Alert>
         <Typography>
           {ENTRY_LABEL[cancelTarget.type]} {yen(entryAmount(cancelTarget))}
           {entryDetail(cancelTarget) ? `（${entryDetail(cancelTarget)}）` : ''}
@@ -3826,7 +3863,7 @@ export default function App() {
       </ScreenNote>
       <ConfirmGuide verb="内容を確認後" action="取り消す" />
       <ScreenActions>
-        <Button onClick={() => setCancelTarget(null)}>やめる</Button>
+        <Button onClick={() => setCancelTarget(null)}>キャンセル</Button>
         <Button
           color="error"
           variant="contained"
@@ -4037,7 +4074,7 @@ export default function App() {
             </Box>
             <Box className="ttop-row">
               <span className="ttop-value ttop-value-dim">
-                {mode ? (mode === 'maku' ? 'まくｩｻｧゴハまもLabo' : modeLabel(mode)) : 'モード未選択'}
+                {mode ? modeLabel(mode) : 'モード未選択'}
               </span>
             </Box>
           </Box>

@@ -1267,14 +1267,14 @@ export function DateSettingField(
   const formatDigits = (v: number) => {
     const digits = v === 0 ? '' : String(v);
     if (digits.length <= 4) return digits;
-    if (digits.length <= 6) return `${digits.slice(0, 4)}/${digits.slice(4)}`;
-    return `${digits.slice(0, 4)}/${digits.slice(4, 6)}/${digits.slice(6)}`;
+    if (digits.length <= 6) return `${digits.slice(0, 4)}-${digits.slice(4)}`;
+    return `${digits.slice(0, 4)}-${digits.slice(4, 6)}-${digits.slice(6)}`;
   };
   return (
     <>
       <SettingRow
         label={props.label}
-        value={props.value ? props.value.replace(/-/g, '/') : '（未入力）'}
+        value={props.value ? props.value : '（未入力）'}
         separator={props.separator}
         onOpen={() => {
           setPending(props.value.replace(/-/g, ''));

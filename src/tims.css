@@ -145,7 +145,7 @@ input,select,textarea{font-family:var(--font);font-size:16px}
 .tselect-grid{
   display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:12px;align-content:start;
 }
-.tselect-item{height:54px;width:100%;min-width:0;justify-content:center;text-align:center;overflow:hidden}
+.tselect-item{height:54px;width:100%;min-width:0;justify-content:center;text-align:center;overflow:hidden;padding:4px 8px;line-height:1.25;white-space:normal;overflow-wrap:anywhere}
 @media (min-width:600px){
   .tselect-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .tselect-item{height:64px}
@@ -331,7 +331,7 @@ table.tchange-table{font-size:20px;font-family:var(--font-dot)}
 .ttop-row{display:flex;align-items:baseline;height:19px;line-height:19px;white-space:nowrap;overflow:hidden}
 .ttop-value{color:#fff;overflow:hidden;text-overflow:ellipsis}
 .ttop-value-cyan{color:var(--cyan)}
-.ttop-value-dim{color:var(--text-dim);font-size:13px}
+.ttop-value-dim{color:var(--text-dim);font-size:12px;letter-spacing:-0.5px}
 .ttop-clock{
   width:96px;flex-shrink:0;border-left:2px solid var(--line-dim);
   border-right:2px solid var(--line-dim);
@@ -638,7 +638,7 @@ table.tsummary-compact th,table.tsummary-compact td{height:22px;padding:0 6px}
 }
 .tsetting-value-text{
   flex:1;padding:4px 10px;min-width:0;
-  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  overflow-wrap:anywhere;line-height:1.25;
 }
 .tsetting-stock-ctrl{
   display:flex;align-items:stretch;gap:0;flex:0 0 auto;align-self:stretch;
@@ -961,3 +961,95 @@ table.tsummary-compact th,table.tsummary-compact td{height:22px;padding:0 6px}
 
 /* お釣り提案表: 全10金種を0枚含め表示（2026-12-13）。0枚行は灰色文字で区別 */
 .tchange-table tr.tdenom-zero td{color:var(--text-dim)}
+
+/* ---- Chrome実機監査修正（2026-12-13） ----
+   文字省略・最終行伸長・デモ帯・表記統一・PC幅の偏りを修正。
+   意図的仕様（無効ボタン同色・タイトル平体・半角カナ正式名称・
+   画面コード共有・注記の表内/表外・点滅の白面）は維持。 */
+/* 一覧詳細は2行まで折り返して読めるように（行高64pxに合わせる） */
+.tlist-item-main>div{white-space:normal;overflow:hidden;text-overflow:clip}
+.tlist-item-main>div:first-child{line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tlist-secondary{font-size:13px;line-height:18px;overflow-wrap:anywhere;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.tpaged-list .tlist{display:block;flex:1;min-height:0;overflow:hidden}
+.tpaged-list .tlist-item{flex:none;align-items:center}
+.trows-64 .tlist-item{height:64px;min-height:64px;overflow:hidden}
+.trows-52 .tlist-item,.trows-56 .tlist-item{flex:none}
+/* 会計確認: 列幅再配分と品名・受取人の折り返し */
+.tconfirm-table th,.tconfirm-table td{padding:2px 4px}
+.tconfirm-table th.col-confirm-price{width:76px}
+.tconfirm-table th.col-confirm-qty{width:50px}
+.tconfirm-table th.col-confirm-amount{width:92px}
+.tconfirm-table th.col-confirm-action{width:66px}
+.tcart-name{line-height:20px;white-space:normal;overflow-wrap:anywhere;
+  display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical}
+.tcart-recipient{line-height:17px;white-space:normal;overflow-wrap:anywhere;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+@media (max-width:479px){
+  .tconfirm-table th.col-confirm-price{width:68px}
+  .tconfirm-table th.col-confirm-qty{width:48px}
+  .tconfirm-table th.col-confirm-amount{width:84px}
+  .tconfirm-table th.col-confirm-action{width:62px}
+  .tconfirm-table th,.tconfirm-table td{padding:2px 3px}
+}
+/* レジ品名は選択前後で幅が変わっても2行まで折り返す */
+.titem-name{white-space:normal;overflow-wrap:anywhere;line-height:1.25;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.titem-btn{align-items:center}
+/* レジ金ユーザー詳細は2行折り返し（他モード残額を先頭に置く） */
+.tcash-user-table td{height:64px}
+.tcash-user-detail{line-height:18px;white-space:normal;overflow-wrap:anywhere;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+/* 集計は他表と同じ16px・22px行・白罫。全体行と後渡しは折り返す */
+.tsummary-overall,.tsummary-transfer-row{white-space:normal;overflow-wrap:anywhere}
+.tsummary-compact td:first-child{white-space:normal;overflow-wrap:anywhere}
+table.tsummary-compact{font-size:16px}
+table.tsummary-compact th,table.tsummary-compact td{height:24px;padding:1px 6px;border:1px solid var(--line)}
+/* 金種表の枚数列は入力・提案・レジ金とも右寄せに統一（操作列は中央のまま） */
+.tdenom-count{text-align:right}
+.tcounts-table th.col-count-ctrl{text-align:center}
+/* 編集ボタンは横書き固定、ユーザー選択では名前と重ならない幅を確保 */
+.tedit-btn{width:52px;min-width:52px;height:40px;min-height:40px;padding:2px 4px;
+  white-space:nowrap;flex-shrink:0}
+.tuser-edit-btn{width:52px;min-width:52px}
+.tchoice-btn{padding-right:8px}
+.tcsv-btn{padding-left:14px;padding-right:14px;white-space:nowrap}
+/* 注記の語中改行を避ける（日本語の文節で折る） */
+.tscreen-note,.tsetting-note{overflow-wrap:break-word;word-break:auto-phrase;line-break:strict}
+/* 下部帯3行目: モード・ユーザーは固定、イベント名だけ省略 */
+.tmsg-context{font-size:12px;letter-spacing:-0.5px}
+.tmsg-context-fixed,.tmsg-context-sep{flex-shrink:0;white-space:nowrap}
+.tmsg-context-event{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (min-width:600px){.tmsg-context{font-size:13px}}
+/* PC幅: メニュー格子は本文高さいっぱいに配分し下半分の空白をなくす */
+.tmenu-grid{height:100%;align-content:stretch}
+.tmenu-grid>.tgrid-item{display:flex}
+.tmenu-grid .tbtn{flex:1;height:auto;min-height:64px}
+@media (min-width:900px){
+  .tmenu-grid .tbtn{min-height:88px}
+  /* 選択ボタンが横に伸びすぎないよう上限を設ける */
+  .tselect-grid{grid-template-columns:repeat(auto-fill,minmax(min(280px,100%),340px));justify-content:start}
+  /* 数量設定: 表とテンキーの間隔を詰め、上寄せで空白の偏りを解消 */
+  .tqty-layout{justify-content:flex-start}
+  .tqty-layout>.ttable-wrap{margin-bottom:0}
+  .tqty-table th,.tqty-table td{height:48px}
+  /* 金種表合計行がPCで切れないよう、行高は余り高さへ配分し下限で止める */
+  .tcounts-table td,.tcheckout-received .tcounts-table td,
+  .tchange-table th,.tchange-table td{height:auto;min-height:34px}
+  .tcounts-table,.tchange-table{min-height:0}
+  .tcounts-editor .ttable-wrap,.tchange-layout>.ttable-wrap{min-height:0;overflow:hidden}
+  .tcount-ctrl .ticon-btn,.tcheckout-received .tcount-ctrl .ticon-btn{
+    min-height:clamp(30px,min(4.4vh,4vw),42px)}
+  .tcount-ctrl .tfield-input,.tcheckout-received .tcount-ctrl .tfield-input{
+    min-height:clamp(30px,min(4.4vh,4vw),42px)}
+}
+
+/* 監査追加: レジカード×数量は絶対配置をやめ通常フローで残在庫と分離 */
+@media (min-width:600px){
+  .titem-qty{position:static;align-self:flex-end}
+  .titem-soldout{align-self:flex-end}
+}
+/* 破壊的操作（取消・破棄・初期化・削除）は赤。点滅時も赤⇔白で誘導 */
+@keyframes tbtn-danger-blink{0%,49%{background:#ff403c;color:#fff}50%,100%{background:#fff;color:#ff403c}}
+.tbtn-error.tbtn-set-blink{animation:tbtn-danger-blink 0.8s steps(1) infinite}
+@media (prefers-reduced-motion:reduce){.tbtn-error.tbtn-set-blink{animation:none;background:#ff403c;color:#fff}}
