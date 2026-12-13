@@ -1010,10 +1010,26 @@ table.tsummary-compact th,table.tsummary-compact td{height:24px;padding:1px 6px;
 /* 金種表の枚数列は入力・提案・レジ金とも右寄せに統一（操作列は中央のまま） */
 .tdenom-count{text-align:right}
 .tcounts-table th.col-count-ctrl{text-align:center}
-/* 編集ボタンは横書き固定、ユーザー選択では名前と重ならない幅を確保 */
+/* 編集ボタンは横書き固定。ユーザー選択はレジ商品ボタン（タブレット104px/
+   PC116px・名前上段・価格下段右寄せ）と同様の縦並べ: 名前ボタン上段＋
+   編集ボタン下段右寄せの通常フローとし、絶対配置で名前へ重ねない。
+   ゲスト/ユーザー追加も同じ高さ・上寄せで格子の行高を揃える */
 .tedit-btn{width:52px;min-width:52px;height:40px;min-height:40px;padding:2px 4px;
   white-space:nowrap;flex-shrink:0}
 .tuser-edit-btn{width:52px;min-width:52px}
+.tuser-cell{display:flex;flex-direction:column;gap:4px;height:104px;min-width:0}
+.tuser-cell .tchoice-btn{flex:1;height:auto;min-height:0;align-items:flex-start;
+  justify-content:flex-start;text-align:left;padding:8px 10px}
+.tuser-cell>span{align-self:flex-end;display:flex}
+.tuser-cell .tuser-edit-btn{align-self:flex-end}
+.tuser-name{max-width:100%;white-space:normal;overflow-wrap:anywhere;line-height:1.25;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.tchoice-btn.tuser-choice-btn{height:104px;align-items:flex-start;
+  justify-content:flex-start;text-align:left;padding:8px 10px}
+@media (min-width:900px){
+  .tuser-cell{height:116px}
+  .tchoice-btn.tuser-choice-btn{height:116px}
+}
 .tchoice-btn{padding-right:8px}
 .tcsv-btn{padding-left:14px;padding-right:14px;white-space:nowrap}
 /* 注記の語中改行を避ける（日本語の文節で折る） */

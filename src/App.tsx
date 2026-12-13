@@ -3620,7 +3620,7 @@ export default function App() {
       : Math.min(260, Math.max(180, window.innerHeight * 0.36)) + 8),
     { columns: (w) => (w < 600 ? 1 : 3), reservedHeight: 56 }); // 格子直下の注記+確定案内分
   const setupUserPager = usePager(usersState.users.length + 2, // ユーザー＋ゲスト＋ユーザー追加
-    (w) => (w >= 900 ? 96 : 68), { columns: (w) => (w < 600 ? 2 : 3), reservedHeight: 56 }); // 格子直下の注記+確定案内分
+    (w) => (w >= 900 ? 124 : 112), { columns: (w) => (w < 600 ? 2 : 3), reservedHeight: 56 }); // ユーザーセル104/116px+格子間隔8、注記+確定案内分
   const setupEventPager = usePager(
     eventsState.events.filter((e) => !e.archived).length,
     (w) => (w >= 900 ? 96 : 68),
@@ -3937,7 +3937,7 @@ export default function App() {
               const selected = u.name === pendingUser;
               return (
                 <Grid key={u.id} size={{ xs: 6, sm: 4 }}>
-                  <Box sx={{ position: 'relative', height: '100%' }}>
+                  <Box className="tuser-cell">
                     <Button
                       className={`${selected ? 'tchoice-btn tbtn-immediate tbtn-selected' : 'tchoice-btn tbtn-immediate'}${guestOnlyChild ? ' tguest-hidden' : ''}`}
                       aria-pressed={selected}
@@ -3945,7 +3945,7 @@ export default function App() {
                       disabled={guestOnlyChild}
                       onClick={() => setPendingUser(selected ? null : u.name)}
                     >
-                      {u.name}
+                      <span className="tuser-name" title={u.name}>{u.name}</span>
                     </Button>
                     <Tooltip title="名前を変更">
                       <IconButton
@@ -3953,7 +3953,7 @@ export default function App() {
                         transition
                         aria-label={`${u.name} の名前を変更`}
                         onClick={() => setUserNameScreen({ target: u, selectAfter: false })}
-                        className={`tedit-btn tuser-edit-btn${(isGuest || guestOnlyChild) ? ' tguest-hidden' : ''}`} sx={{ position: 'absolute', top: 4, right: 4 }}
+                        className={`tedit-btn tuser-edit-btn${(isGuest || guestOnlyChild) ? ' tguest-hidden' : ''}`}
                       >
                         <EditIcon />
                       </IconButton>
@@ -3965,7 +3965,7 @@ export default function App() {
             {setupUserPager.end > usersState.users.length && (
             <Grid size={{ xs: 6, sm: 4 }}>
               <Button
-                className={pendingUser === GUEST_NAME ? 'tchoice-btn tbtn-immediate tbtn-selected' : 'tchoice-btn tbtn-immediate'}
+                className={pendingUser === GUEST_NAME ? 'tchoice-btn tuser-choice-btn tbtn-immediate tbtn-selected' : 'tchoice-btn tuser-choice-btn tbtn-immediate'}
                 aria-pressed={pendingUser === GUEST_NAME}
                 onClick={() => setPendingUser(pendingUser === GUEST_NAME ? null : GUEST_NAME)}
               >
@@ -3978,8 +3978,8 @@ export default function App() {
             <Grid size={{ xs: 6, sm: 4 }}>
               <Button
                 className={`${usersState.users.length === 0 && !isGuest && !guestOnlyChild
-                  ? 'tchoice-btn tbtn-set-blink'
-                  : 'tchoice-btn'}${isGuest || guestOnlyChild ? ' tguest-hidden' : ''}`}
+                  ? 'tchoice-btn tuser-choice-btn tbtn-set-blink'
+                  : 'tchoice-btn tuser-choice-btn'}${isGuest || guestOnlyChild ? ' tguest-hidden' : ''}`}
                 aria-hidden={isGuest || guestOnlyChild || undefined}
                 disabled={isGuest || guestOnlyChild}
                 onClick={() => setUserNameScreen({ target: null, selectAfter: true })}
