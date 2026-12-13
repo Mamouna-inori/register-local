@@ -9,6 +9,7 @@ import {
   SaleLine,
   UserInfo,
   ALL_MODES,
+  GUEST_NAME,
   itemRecipients,
   lineRecipients,
   normalizeArray,
@@ -190,6 +191,9 @@ export function validateUserName(
 ): NameValidation {
   const name = raw.trim();
   if (!name) return { ok: false, error: '名前を入力してください' };
+  if (name === GUEST_NAME) {
+    return { ok: false, error: `「${GUEST_NAME}」はゲスト用に予約されています` };
+  }
   if (existingNames.some((n) => n === name && n !== excludeName)) {
     return { ok: false, error: `「${name}」は既に登録されています` };
   }
@@ -501,4 +505,120 @@ export function membershipModesOf(
     const rec = findPersonRecord(m, usersByMode[m] ?? [], key, target.name);
     return rec !== undefined && !rec.excluded;
   });
+}
+
+// ---------- ユーザーアーカイブ（削除の代替） ----------
+
+/** アーカイブ済みユーザー一覧（全モード∪、同一人物は1件に束ねる） */
+export function collectArchivedUsers(
+  usersByMode: Record<string, UserInfo[]>,
+  preferMode?: ModeId,
+): UserInfo[] {
+  const modes = Object.keys(usersByMode);
+  const ordered = preferMode
+    ? [preferMode, ...modes.filter((m) => m !== preferMode)]
+    : modes;
+  const seen = new Set<string>();
+  const out: UserInfo[] = [];
+  for (const m of ordered) {
+    for (const u of usersByMode[m] ?? []) {
+      if (!u.archived) continue;
+      const key = sharedKeyOf(m as ModeId, u) ?? `name:${u.name}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(u);
+    }
+  }
+  return sortUsers(out);
+}
+
+export interface ArchivePlan {
+  writes: { mode: ModeId; user: UserInfo }[];
+  /** アーカイブ前の所属モード（復帰時の復元先） */
+  fromModes: ModeId[];
+}
+
+/**
+ * ユーザーのアーカイブ／復帰の書き込み計画。
+ * - アーカイブ: 所属する全モードのレコードに archived＋excluded を付け、
+ *   アーカイブ前の所属モードを archivedFromModes に残す。
+ *   レコードが無いモード（未所属）には書かない。
+ * - 復帰: archivedFromModes（無ければ現在のモード）の所属を復元し、
+ *   他モードのレコードは除外墓標のまま archived だけ外す。
+ *   復元先にレコードが無ければ新規作成する。
+ */
+export function planUserArchive(args: {
+  usersByMode: Record<string, UserInfo[]>;
+  mode: ModeId;
+  target: UserInfo;
+  archived: boolean;
+  actor: string;
+  now: number;
+  allModes: ModeId[];
+  newId: () => string;
+}): ArchivePlan {
+  const { usersByMode, mode, target, archived, actor, now, allModes } = args;
+  const key = sharedKeyOf(mode, target);
+  const writes: { mode: ModeId; user: UserInfo }[] = [];
+  const recOf = (m: ModeId) =>
+    findPersonRecord(m, usersByMode[m] ?? [], key, target.name);
+  if (archived) {
+    const fromModes = allModes.filter((m) => {
+      const rec = recOf(m);
+      return rec !== undefined && !rec.excluded && !rec.archived;
+    });
+    for (const m of allModes) {
+      const rec = recOf(m);
+      if (!rec) continue;
+      writes.push({
+        mode: m,
+        user: {
+          ...rec,
+          name: target.name,
+          ...(key ? { sharedKey: key } : {}),
+          excluded: true,
+          archived: true,
+          archivedFromModes: fromModes,
+          updatedAt: now,
+          updatedBy: actor,
+        },
+      });
+    }
+    return { writes, fromModes };
+  }
+  const fromModes = (
+    target.archivedFromModes?.filter((m) => allModes.includes(m as ModeId)) as
+      | ModeId[]
+      | undefined
+  )?.length
+    ? (target.archivedFromModes!.filter((m) =>
+        allModes.includes(m as ModeId)) as ModeId[])
+    : [mode];
+  for (const m of allModes) {
+    const rec = recOf(m);
+    const restore = fromModes.includes(m);
+    if (!rec && !restore) continue;
+    const base: UserInfo = rec ?? {
+      id: args.newId(),
+      name: target.name,
+      sortOrder:
+        (usersByMode[m] ?? []).reduce((mx, u) => Math.max(mx, u.sortOrder), -1) + 1,
+      createdAt: now,
+      updatedAt: now,
+      updatedBy: actor,
+    };
+    const { archived: _a, archivedFromModes: _f, excluded: _e, ...rest } = base;
+    writes.push({
+      mode: m,
+      user: {
+        ...rest,
+        name: target.name,
+        ...(key ? { sharedKey: key } : {}),
+        ...(restore ? {} : { excluded: true }),
+        updatedAt: now,
+        updatedBy: actor,
+      },
+    });
+  }
+  return { writes, fromModes };
 }

@@ -1,5 +1,8 @@
 export const DENOMINATIONS = [10000, 5000, 2000, 1000, 500, 100, 50, 10, 5, 1] as const;
 export type Denomination = (typeof DENOMINATIONS)[number];
+
+/** ゲストユーザー名（登録不要。予備金追加・出金等の現金入出金は不可） */
+export const GUEST_NAME = 'ゲスト';
 /** 金種 -> 枚数。キーは文字列化した金種 */
 export type Counts = Record<string, number>;
 
@@ -98,6 +101,14 @@ export interface UserInfo {
    * 集計は保存ユーザー∪台帳出現名で行うため金額は消えない。
    */
   excluded?: boolean;
+  /**
+   * ユーザーアーカイブ（削除の代替）。全モードから除外され、
+   * ユーザー選択・受取人選択等に出なくなる。台帳・頒布物の名前参照と
+   * 集計・精算の金額は残る。復帰時は archivedFromModes の所属を復元する。
+   */
+  archived?: boolean;
+  /** アーカイブ前の所属モード（復帰時の復元先） */
+  archivedFromModes?: string[];
 }
 
 export interface EventInfo {

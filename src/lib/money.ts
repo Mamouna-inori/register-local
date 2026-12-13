@@ -7,21 +7,42 @@ import {
 } from './types';
 
 /**
- * お釣り／出金の金種組み合わせを厳密に求める。
- * 目的関数: (1) 枚数最小 (2) 小額金種を温存（小さい金種ほど使用ペナルティ大）。
- * 有界ナップサック DP（バイナリ分割）で解く。作れない場合は null。
+ * 金種提案の優先順位（2026-12-13 Ogawa指示、同日緩和）:
+ * (1) ちょうど作れること（部分提案では到達額最大）
+ * (2) コスト最小。コスト = 総枚数 + 2000円札1枚あたり2枚換算のペナルティ。
+ *     2000円札は「札の中では最下位」程度の扱いで、1000円x2があればそちらを
+ *     優先する（コスト2 < 1+2=3）が、硬貨を大量に使うくらいなら2000円札を
+ *     使う（100円x20のコスト20 > 3）。500円x4（コスト4）より2000円札1枚
+ *     （コスト3）を優先する。同コストなら2000円札の少ない方。
+ * (3) 総枚数最小
+ * (4) 小額金種を温存（小さい金種ほど使用ペナルティ大）
  */
-export function makeChange(amount: number, available: Counts): Counts | null {
-  if (amount < 0 || !Number.isInteger(amount)) return null;
-  if (amount === 0) return emptyCounts();
-  const avail = normalizeCounts(available);
-  if (countsTotal(avail) < amount) return null;
+const LOWEST_PRIORITY_DENOM = 2000;
+/** 2000円札1枚あたりの追加コスト（枚数換算） */
+const LOW_DENOM_PENALTY = 2;
+/** 組み合わせのコスト（総枚数 + 2000円札ペナルティ） */
+function proposalCost(counts: Counts): number {
+  let pieces = 0;
+  for (const d of DENOMINATIONS) pieces += Math.max(counts[String(d)] || 0, 0);
+  return pieces + LOW_DENOM_PENALTY * Math.max(counts[String(LOWEST_PRIORITY_DENOM)] || 0, 0);
+}
+/** 小額温存ペナルティ（小さい金種ほど大きい） */
+function preservePenalty(counts: Counts): number {
+  let penalty = 0;
+  DENOMINATIONS.forEach((d, idx) => {
+    penalty += Math.max(counts[String(d)] || 0, 0) * (DENOMINATIONS.length - 1 - idx);
+  });
+  return penalty;
+}
+/** 貪欲法で使う金種順（2000円札だけ最後へ回す） */
+const PROPOSAL_ORDER = [
+  ...DENOMINATIONS.filter((d) => d !== LOWEST_PRIORITY_DENOM),
+  LOWEST_PRIORITY_DENOM,
+];
 
-  // 極端に大きい金額は貪欲法（金種が割り切れる体系なので実用上最適）
-  if (amount > 500_000) return greedyChange(amount, avail);
+interface Chunk { denom: number; count: number; value: number; penalty: number }
 
-  // バイナリ分割でチャンク化
-  interface Chunk { denom: number; count: number; value: number; penalty: number }
+function buildChunks(amount: number, avail: Counts): Chunk[] {
   const chunks: Chunk[] = [];
   DENOMINATIONS.forEach((d, idx) => {
     let rest = Math.min(Math.max(avail[String(d)] || 0, 0), Math.floor(amount / d));
@@ -34,52 +55,95 @@ export function makeChange(amount: number, available: Counts): Counts | null {
       k *= 2;
     }
   });
+  return chunks;
+}
 
+/**
+ * 有界ナップサックDP。目的関数は (コスト, 2000円札枚数, 総枚数,
+ * 小額温存ペナルティ) の辞書式最小化。partial=true なら到達可能な
+ * 最大額の組み合わせを返す。
+ */
+function solveChange(amount: number, avail: Counts, partial: boolean): Counts | null {
+  const chunks = buildChunks(amount, avail);
   const INF = Number.POSITIVE_INFINITY;
-  // dp[a] = [枚数, ペナルティ]
+  let dpCost = new Float64Array(amount + 1).fill(INF);
+  let dpLow = new Float64Array(amount + 1).fill(INF); // 2000円札枚数
   let dpPieces = new Float64Array(amount + 1).fill(INF);
   let dpPenalty = new Float64Array(amount + 1).fill(INF);
+  dpCost[0] = 0;
+  dpLow[0] = 0;
   dpPieces[0] = 0;
   dpPenalty[0] = 0;
   const decisions: Uint8Array[] = [];
-
   for (const chunk of chunks) {
+    const nextCost = dpCost.slice();
+    const nextLow = dpLow.slice();
     const nextPieces = dpPieces.slice();
     const nextPenalty = dpPenalty.slice();
     const decision = new Uint8Array(amount + 1);
+    const lowAdd = chunk.denom === LOWEST_PRIORITY_DENOM ? chunk.count : 0;
     for (let a = chunk.value; a <= amount; a++) {
       const prev = a - chunk.value;
       if (dpPieces[prev] === INF) continue;
+      const low = dpLow[prev] + lowAdd;
       const pieces = dpPieces[prev] + chunk.count;
+      const cost = dpCost[prev] + chunk.count + LOW_DENOM_PENALTY * lowAdd;
       const penalty = dpPenalty[prev] + chunk.penalty;
-      if (pieces < nextPieces[a] || (pieces === nextPieces[a] && penalty < nextPenalty[a])) {
+      if (
+        cost < nextCost[a] ||
+        (cost === nextCost[a] &&
+          (low < nextLow[a] ||
+            (low === nextLow[a] &&
+              (pieces < nextPieces[a] ||
+                (pieces === nextPieces[a] && penalty < nextPenalty[a])))))
+      ) {
+        nextCost[a] = cost;
+        nextLow[a] = low;
         nextPieces[a] = pieces;
         nextPenalty[a] = penalty;
         decision[a] = 1;
       }
     }
     decisions.push(decision);
+    dpCost = nextCost;
+    dpLow = nextLow;
     dpPieces = nextPieces;
     dpPenalty = nextPenalty;
   }
-
-  if (dpPieces[amount] === INF) return null;
-
+  let best = amount;
+  if (dpPieces[best] === INF) {
+    if (!partial) return null;
+    while (best > 0 && dpPieces[best] === INF) best -= 1;
+  }
   const result = emptyCounts();
-  let rest = amount;
+  let rest = best;
   for (let i = chunks.length - 1; i >= 0; i--) {
     if (decisions[i][rest] === 1) {
       result[String(chunks[i].denom)] += chunks[i].count;
       rest -= chunks[i].value;
     }
   }
-  if (rest !== 0) return null; // 念のため
+  if (rest !== 0) return partial ? result : null;
   return result;
 }
 
 /**
+ * お釣り／出金の金種組み合わせを厳密に求める。作れない場合は null。
+ * 目的関数は冒頭の優先順位（2000円札は1枚+2枚換算ペナルティ）。
+ */
+export function makeChange(amount: number, available: Counts): Counts | null {
+  if (amount < 0 || !Number.isInteger(amount)) return null;
+  if (amount === 0) return emptyCounts();
+  const avail = normalizeCounts(available);
+  if (countsTotal(avail) < amount) return null;
+  // 極端に大きい金額は貪欲法（2000円札ペナルティ込みのコスト最小で）
+  if (amount > 500_000) return greedyChange(amount, avail);
+  return solveChange(amount, avail, false);
+}
+
+/**
  * お釣りをちょうど作れない場合に、作れる範囲で最大額の組み合わせを返す。
- * 目的関数は makeChange と同じ（到達額最大 → 枚数最小 → 小額温存）。
+ * 目的関数は makeChange と同じ（到達額最大 → コスト最小 → 小額温存）。
  * 会計確定時はこの提案を記録し、不足分は調整として記録する。
  * 実際に渡した金種の入力・修正はお釣り画面側で行う。
  */
@@ -89,75 +153,60 @@ export function makePartialChange(amount: number, available: Counts): Counts {
   if (exact) return exact;
   const avail = normalizeCounts(available);
   if (amount > 500_000) {
-    const result = emptyCounts();
-    let rest = amount;
-    for (const d of DENOMINATIONS) {
-      const take = Math.min(Math.max(avail[String(d)] || 0, 0), Math.floor(rest / d));
-      result[String(d)] = take;
-      rest -= take * d;
+    // 到達額最大が最優先、同額ならコスト最小（2000円札ペナルティ込み）
+    const avoid = greedyPartial(amount, avail, PROPOSAL_ORDER);
+    const normal = greedyPartial(amount, avail, [...DENOMINATIONS]);
+    if (countsTotal(avoid) !== countsTotal(normal)) {
+      return countsTotal(avoid) > countsTotal(normal) ? avoid : normal;
     }
-    return result;
+    return proposalCost(avoid) <= proposalCost(normal) ? avoid : normal;
   }
-  interface Chunk { denom: number; count: number; value: number; penalty: number }
-  const chunks: Chunk[] = [];
-  DENOMINATIONS.forEach((d, idx) => {
-    let rest = Math.min(Math.max(avail[String(d)] || 0, 0), Math.floor(amount / d));
-    let k = 1;
-    const penaltyPer = DENOMINATIONS.length - 1 - idx;
-    while (rest > 0) {
-      const take = Math.min(k, rest);
-      chunks.push({ denom: d, count: take, value: take * d, penalty: take * penaltyPer });
-      rest -= take;
-      k *= 2;
-    }
-  });
-  const INF = Number.POSITIVE_INFINITY;
-  let dpPieces = new Float64Array(amount + 1).fill(INF);
-  let dpPenalty = new Float64Array(amount + 1).fill(INF);
-  dpPieces[0] = 0;
-  dpPenalty[0] = 0;
-  const decisions: Uint8Array[] = [];
-  for (const chunk of chunks) {
-    const nextPieces = dpPieces.slice();
-    const nextPenalty = dpPenalty.slice();
-    const decision = new Uint8Array(amount + 1);
-    for (let a = chunk.value; a <= amount; a++) {
-      const prev = a - chunk.value;
-      if (dpPieces[prev] === INF) continue;
-      const pieces = dpPieces[prev] + chunk.count;
-      const penalty = dpPenalty[prev] + chunk.penalty;
-      if (pieces < nextPieces[a] || (pieces === nextPieces[a] && penalty < nextPenalty[a])) {
-        nextPieces[a] = pieces;
-        nextPenalty[a] = penalty;
-        decision[a] = 1;
-      }
-    }
-    decisions.push(decision);
-    dpPieces = nextPieces;
-    dpPenalty = nextPenalty;
-  }
-  let best = amount;
-  while (best > 0 && dpPieces[best] === INF) best -= 1;
-  const result = emptyCounts();
-  let rest = best;
-  for (let i = chunks.length - 1; i >= 0; i--) {
-    if (decisions[i][rest] === 1) {
-      result[String(chunks[i].denom)] += chunks[i].count;
-      rest -= chunks[i].value;
-    }
-  }
-  return result;
+  return solveChange(amount, avail, true) ?? emptyCounts();
 }
 
-function greedyChange(amount: number, avail: Counts): Counts | null {
+function greedyPartial(amount: number, avail: Counts, order: number[]): Counts {
   const result = emptyCounts();
   let rest = amount;
-  for (const d of DENOMINATIONS) {
+  for (const d of order) {
     const take = Math.min(Math.max(avail[String(d)] || 0, 0), Math.floor(rest / d));
     result[String(d)] = take;
     rest -= take * d;
   }
-  return rest === 0 ? result : null;
+  return result;
+}
+
+/**
+ * 大金額用の貪欲法。2000円札の使用枚数を0..上限で変えて残りを貪欲に
+ * 作り、ちょうど作れる組み合わせの中でコスト最小（同コストなら
+ * 2000円札が少なく、小額温存ペナルティが小さい方）を選ぶ。
+ * （2000円札以外の金種は割り切れる体系のため、解があれば貪欲で見つかる）。
+ */
+function greedyChange(amount: number, avail: Counts): Counts | null {
+  const maxLow = Math.min(
+    Math.max(avail[String(LOWEST_PRIORITY_DENOM)] || 0, 0),
+    Math.floor(amount / LOWEST_PRIORITY_DENOM),
+  );
+  const withoutLow: Counts = { ...avail, [String(LOWEST_PRIORITY_DENOM)]: 0 };
+  let best: Counts | null = null;
+  for (let low = 0; low <= maxLow; low++) {
+    const rest = amount - low * LOWEST_PRIORITY_DENOM;
+    const result = greedyPartial(rest, withoutLow, PROPOSAL_ORDER);
+    if (countsTotal(result) !== rest) continue;
+    result[String(LOWEST_PRIORITY_DENOM)] = low;
+    if (
+      !best ||
+      proposalCost(result) < proposalCost(best) ||
+      (proposalCost(result) === proposalCost(best) &&
+        ((result[String(LOWEST_PRIORITY_DENOM)] || 0) <
+          (best[String(LOWEST_PRIORITY_DENOM)] || 0) ||
+          ((result[String(LOWEST_PRIORITY_DENOM)] || 0) ===
+            (best[String(LOWEST_PRIORITY_DENOM)] || 0) &&
+            preservePenalty(result) < preservePenalty(best))))
+    ) {
+      best = result;
+    }
+  }
+  return best;
 }
 
 export interface SettlementResult {
@@ -191,40 +240,17 @@ function achievableBitset(avail: Counts, cap: number): bigint {
   return bits;
 }
 
-/** avail からちょうど sum 円になる部分集合を、大額金種優先で取り出す */
+/**
+ * avail からちょうど sum 円になる部分集合を、makeChange と同じ目的関数
+ * （コスト最小、2000円札は+2枚換算ペナルティ）で取り出す。
+ * 精算配分でも硬貨大量使用より2000円札を優先するので、先に配分される
+ * ユーザーが2000円札を全て避けて最後のユーザーへ集中させることはない。
+ */
 function extractSubset(avail: Counts, sum: number): Counts | null {
   if (sum < 0) return null;
   if (sum === 0) return emptyCounts();
-  // 後方（より小さい金種だけ）で作れる金額を事前計算
-  const suffix: bigint[] = new Array(DENOMINATIONS.length + 1);
-  suffix[DENOMINATIONS.length] = 1n;
-  for (let i = DENOMINATIONS.length - 1; i >= 0; i--) {
-    const sub: Counts = emptyCounts();
-    for (let j = i; j < DENOMINATIONS.length; j++) {
-      sub[String(DENOMINATIONS[j])] = avail[String(DENOMINATIONS[j])] || 0;
-    }
-    suffix[i] = achievableBitset(sub, sum);
-  }
-  if (((suffix[0] >> BigInt(sum)) & 1n) === 0n) return null;
-
-  const result = emptyCounts();
-  let rest = sum;
-  for (let i = 0; i < DENOMINATIONS.length; i++) {
-    const d = DENOMINATIONS[i];
-    const maxTake = Math.min(Math.max(avail[String(d)] || 0, 0), Math.floor(rest / d));
-    let chosen = -1;
-    for (let take = maxTake; take >= 0; take--) {
-      const rem = rest - take * d;
-      if (((suffix[i + 1] >> BigInt(rem)) & 1n) === 1n) {
-        chosen = take;
-        break;
-      }
-    }
-    if (chosen < 0) return null;
-    result[String(d)] = chosen;
-    rest -= chosen * d;
-  }
-  return rest === 0 ? result : null;
+  if (sum > 500_000) return greedyChange(sum, avail);
+  return solveChange(sum, avail, false);
 }
 
 /** avail から作れる金額のうち target に近い候補を列挙する */

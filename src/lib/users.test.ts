@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   ModeDataset,
   SHARED_USER_KEY,
+  collectArchivedUsers,
   collectUserNames,
+  planUserArchive,
   membershipModesOf,
   normalizePreviousNames,
   planSeedMigration,
@@ -698,5 +700,68 @@ describe('複数受取人の改名伝播', () => {
     expect(renamedEntry?.items?.[0].components?.[0].recipients)
       .toEqual(['あずさ', 'まもうな']);
     expect(collectUserNames([], [item], [])).toContain('Azusa');
+  });
+});
+
+describe('ユーザーアーカイブとゲスト', () => {
+  it('ゲストは予約名として登録できない', () => {
+    expect(validateUserName('ゲスト', []).ok).toBe(false);
+    expect(validateUserName(' ゲスト ', []).ok).toBe(false);
+  });
+
+  it('アーカイブで全所属モードから除外され、復帰で所属が復元される', () => {
+    const usersByMode = {
+      maku: seedUsers('maku'),
+      yakiri: seedUsers('yakiri'),
+      'yakiri-kansai': seedUsers('yakiri-kansai'),
+    };
+    const target = usersByMode.maku[0]; // まもうな（maku＋統括部）
+    const plan = planUserArchive({
+      usersByMode, mode: 'maku', target, archived: true,
+      actor: 'Azusa', now: 100, allModes: ALL_MODES, newId: () => 'new-id',
+    });
+    expect(plan.fromModes).toEqual(['maku', 'yakiri']);
+    expect(plan.writes.map((w) => w.mode)).toEqual(['maku', 'yakiri']);
+    for (const w of plan.writes) {
+      expect(w.user.archived).toBe(true);
+      expect(w.user.excluded).toBe(true);
+      expect(w.user.archivedFromModes).toEqual(['maku', 'yakiri']);
+    }
+    // 適用後の状態から復帰
+    const after = {
+      maku: usersByMode.maku.map((u) =>
+        plan.writes.find((w) => w.mode === 'maku' && w.user.id === u.id)?.user ?? u),
+      yakiri: usersByMode.yakiri.map((u) =>
+        plan.writes.find((w) => w.mode === 'yakiri' && w.user.id === u.id)?.user ?? u),
+      'yakiri-kansai': usersByMode['yakiri-kansai'],
+    };
+    expect(collectArchivedUsers(after, 'maku').map((u) => u.name))
+      .toEqual(['まもうな']);
+    const archivedTarget = after.maku.find((u) => u.name === 'まもうな')!;
+    const restore = planUserArchive({
+      usersByMode: after, mode: 'maku', target: archivedTarget, archived: false,
+      actor: 'Azusa', now: 200, allModes: ALL_MODES, newId: () => 'new-id',
+    });
+    expect(restore.fromModes).toEqual(['maku', 'yakiri']);
+    for (const w of restore.writes) {
+      expect(w.user.archived).toBeUndefined();
+      expect(w.user.excluded).toBeUndefined();
+      expect(w.user.archivedFromModes).toBeUndefined();
+    }
+  });
+
+  it('単独モードのユーザーはそのモードだけアーカイブされる', () => {
+    const usersByMode = {
+      maku: seedUsers('maku'),
+      yakiri: seedUsers('yakiri'),
+      'yakiri-kansai': seedUsers('yakiri-kansai'),
+    };
+    const target = usersByMode.maku[3]; // TS583（makuのみ）
+    const plan = planUserArchive({
+      usersByMode, mode: 'maku', target, archived: true,
+      actor: 'まもうな', now: 100, allModes: ALL_MODES, newId: () => 'new-id',
+    });
+    expect(plan.fromModes).toEqual(['maku']);
+    expect(plan.writes).toHaveLength(1);
   });
 });

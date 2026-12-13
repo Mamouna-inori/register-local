@@ -4,8 +4,8 @@ import {
   stripUndefined, usesSharedCatalog, validateModeName,
 } from './types';
 import {
-  ModeDataset, findPersonRecord, normalizeUser,
-  planUserRename, seedUsers, sharedKeyOf, sortUsers,
+  ModeDataset, collectArchivedUsers, findPersonRecord, normalizeUser,
+  planUserArchive, planUserRename, seedUsers, sharedKeyOf, sortUsers,
 } from './users';
 
 /**
@@ -191,6 +191,7 @@ export type SyncOp =
   | { kind: 'writeEntry'; eventId: string; entry: LedgerEntry }
   | { kind: 'renameUser'; mode: ModeId; target: UserInfo; newName: string; actor: string }
   | { kind: 'saveUserWithModes'; mode: ModeId; target: UserInfo | null; name: string; modes: ModeId[]; actor: string }
+  | { kind: 'archiveUser'; mode: ModeId; target: UserInfo; archived: boolean; actor: string }
   | { kind: 'writeTransferPair'; args: Parameters<typeof writeTransferPair>[0] }
   | { kind: 'cancelEntry'; eventId: string; entry: LedgerEntry; actor: string; cancelId: string; pairCancelId: string }
   | { kind: 'resetDemo' };
@@ -233,6 +234,7 @@ export async function applyRemoteOp(op: SyncOp): Promise<void> {
       case 'writeEntry': writeEntry(op.eventId, op.entry); break;
       case 'renameUser': await renameUser(op.mode, op.target, op.newName, op.actor); break;
       case 'saveUserWithModes': await saveUserWithModes(op); break;
+      case 'archiveUser': await archiveUser(op); break;
       case 'writeTransferPair': writeTransferPair(op.args); break;
       case 'cancelEntry': cancelEntry(op.eventId, op.entry, op.actor, op.cancelId, op.pairCancelId); break;
       case 'resetDemo': resetDemo(); break;
@@ -352,10 +354,24 @@ export function writeSharedItem(item: Item) {
 export function getUsers(mode: ModeId): UsersState {
   const raw = loadDb().users[mode] ?? {};
   return {
-    users: sortUsers(Object.values(raw).map(normalizeUser).filter((u) => !u.excluded)),
+    users: sortUsers(Object.values(raw).map(normalizeUser).filter((u) => !u.excluded && !u.archived)),
     loaded: true,
   };
 }
+function rawUsersByMode(): Record<string, UserInfo[]> {
+  const d = loadDb();
+  const byMode: Record<string, UserInfo[]> = {};
+  for (const m of d.modes) {
+    byMode[m.id] = Object.values(d.users[m.id] ?? {}).map(normalizeUser);
+  }
+  return byMode;
+}
+
+/** アーカイブ済みユーザー一覧（全モード∪。ユーザー管理の表示切替用） */
+export function getArchivedUsers(mode: ModeId): UserInfo[] {
+  return collectArchivedUsers(rawUsersByMode(), mode);
+}
+
 export function writeUser(mode: ModeId, user: UserInfo) {
   forwardOp({ kind: 'writeUser', mode, user });
   mutate((d) => {
@@ -500,7 +516,7 @@ export async function saveUserWithModes(args: {
           sortOrder: existing.reduce((mx, u) => Math.max(mx, u.sortOrder), -1) + 1,
           createdAt: now, updatedAt: now, updatedBy: actor,
         };
-        const { excluded: _excluded, ...rest } = base;
+        const { excluded: _excluded, archived: _archived, archivedFromModes: _afm, ...rest } = base;
         if (!d.users[m]) d.users[m] = {};
         d.users[m][base.id] = {
           ...rest, name, ...(sharedKey ? { sharedKey } : {}),
@@ -512,6 +528,31 @@ export async function saveUserWithModes(args: {
     }
   });
   return { sharedKey };
+}
+
+/**
+ * ユーザーのアーカイブ／復帰（削除の代替）。
+ * アーカイブで全モードから除外され、復帰でアーカイブ前の所属を復元する。
+ * 台帳・頒布物の名前参照は残り、集計・精算の金額は消えない。
+ * 子機接続中は操作を親機へ転送し、表示中オーバーレイにも楽観適用する。
+ */
+export async function archiveUser(args: {
+  mode: ModeId; target: UserInfo; archived: boolean; actor: string;
+}): Promise<void> {
+  const { mode, target, archived, actor } = args;
+  forwardOp({ kind: 'archiveUser', mode, target, archived, actor });
+  const plan = planUserArchive({
+    usersByMode: rawUsersByMode(), mode, target, archived, actor,
+    now: Date.now(), allModes: allModeIds(), newId,
+  });
+  mutate((d) => {
+    const existingModeIds = new Set(d.modes.map((m) => m.id));
+    for (const w of plan.writes) {
+      if (!existingModeIds.has(w.mode)) continue;
+      if (!d.users[w.mode]) d.users[w.mode] = {};
+      d.users[w.mode][w.user.id] = w.user;
+    }
+  });
 }
 
 export function writeTransferPair(args: {

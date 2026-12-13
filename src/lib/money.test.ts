@@ -37,23 +37,51 @@ describe('makeChange', () => {
     expect(countsPieces(change)).toBe(1);
   });
 
-  it('2000円札を使う（枚数最小）', () => {
-    // 4000円: 2000x2（2枚） vs 1000x4（4枚）
+  it('2000円札は札の中で最下位（1000円札優先、硬貨大量使用よりは使う）', () => {
+    // 4000円: 2000x2（2枚）より 1000x4（4枚）を優先する
     const change = makeChange(4000, { '2000': 2, '1000': 4, '500': 4 });
-    expect(change!['2000']).toBe(2);
-    expect(countsPieces(change)).toBe(2);
-    // 3000円: 2000+1000
+    expect(change!['2000']).toBe(0);
+    expect(change!['1000']).toBe(4);
+    // 3000円: 2000+1000 より 1000x3
     const change2 = makeChange(3000, { '2000': 1, '1000': 3 });
-    expect(change2!['2000']).toBe(1);
-    expect(change2!['1000']).toBe(1);
-    // 2000円札しかなければ4000円は作れるが3000円は作れない
-    expect(makeChange(4000, { '2000': 2 })).not.toBeNull();
-    expect(makeChange(3000, { '2000': 2 })).toBeNull();
-    // 5000円札と2000円札の組み合わせ（7000円 = 5000+2000）
+    expect(change2!['2000']).toBe(0);
+    expect(change2!['1000']).toBe(3);
+    // 7000円: 5000+2000 より 5000+1000x2
     const change3 = makeChange(7000, { '5000': 1, '2000': 1, '1000': 2 });
+    expect(change3!['2000']).toBe(0);
     expect(change3!['5000']).toBe(1);
-    expect(change3!['2000']).toBe(1);
-    expect(countsPieces(change3)).toBe(2);
+    expect(change3!['1000']).toBe(2);
+    // 2000円: 1000x2（コスト2）を 2000x1（コスト1+2=3）より優先
+    const change4 = makeChange(2000, { '2000': 1, '1000': 2, '100': 20 });
+    expect(change4!['2000']).toBe(0);
+    expect(change4!['1000']).toBe(2);
+    // 硬貨を大量に使うくらいなら2000円札を使う（100円x20は提案しない）
+    const change5 = makeChange(2000, { '2000': 1, '100': 20 });
+    expect(change5!['2000']).toBe(1);
+    expect(change5!['100'] || 0).toBe(0);
+    // 500円x4（コスト4）より2000円札1枚（コスト3）を優先
+    const change6 = makeChange(2000, { '2000': 1, '500': 4 });
+    expect(change6!['2000']).toBe(1);
+    // 大金額（貪欲法）でも同じバランス
+    const big = makeChange(502000, { '10000': 50, '2000': 1, '1000': 2, '100': 20 });
+    expect(big!['2000'] || 0).toBe(0);
+    expect(big!['1000']).toBe(2);
+    const big2 = makeChange(502000, { '10000': 50, '2000': 1, '100': 20 });
+    expect(big2!['2000']).toBe(1);
+  });
+
+  it('2000円札が必要な場合は使う（部分提案でもコストで判断）', () => {
+    // 2000円札しかなければ使う
+    expect(makeChange(4000, { '2000': 2 })!['2000']).toBe(2);
+    expect(makeChange(3000, { '2000': 2 })).toBeNull();
+    // 6000円: 1000が2枚しかないので2000x2+1000x2（2000は最小2枚）
+    const change = makeChange(6000, { '2000': 3, '1000': 2 });
+    expect(change!['2000']).toBe(2);
+    expect(change!['1000']).toBe(2);
+    // 部分提案でも到達額が同じなら2000円札を避ける
+    const partial = makePartialChange(2600, { '2000': 1, '1000': 2, '500': 1 });
+    expect(countsTotal(partial)).toBe(2500);
+    expect(partial['2000']).toBe(0);
   });
 
   it('ちょうど作れない場合は作れる最大額の提案を返す', () => {
@@ -133,6 +161,8 @@ describe('settleAllocation', () => {
     expect(result.exact).toBe(true);
     expect(result.allocatedAmount).toEqual({ A: 4000, B: 2000 });
     expect((result.allocation.A['2000'] || 0) + (result.allocation.B['2000'] || 0)).toBe(2);
+    // 先に配分されるAは2000円札を避ける（1000+500x2+...では4000に届かないため
+    // 実際は2000が必要な構成。回避できる構成は下のテストで確認）
   });
 
   it('2000キーの無い既存データは0枚として扱う', () => {
@@ -147,5 +177,26 @@ describe('settleAllocation', () => {
   it('レジが空で目標も0なら exact', () => {
     const result = settleAllocation({ A: 0, B: 0 }, emptyCounts());
     expect(result.exact).toBe(true);
+  });
+});
+
+describe('精算配分の2000円札バランス', () => {
+  it('1000円札で作れる先行ユーザーは2000円札を避ける', () => {
+    // A=4000: 1000x4で作れるので2000円札を使わない。Bは残り2000x2
+    const drawer = { '2000': 2, '1000': 4 };
+    const result = settleAllocation({ A: 4000, B: 4000 }, drawer);
+    expect(result.exact).toBe(true);
+    expect(result.allocation.A['2000'] || 0).toBe(0);
+    expect(result.allocation.A['1000']).toBe(4);
+    expect(result.allocation.B['2000']).toBe(2);
+  });
+
+  it('硬貨大量使用になる場合は先行ユーザーも2000円札を受け取り、最後へ集中しない', () => {
+    // A=2000: 100円x20（コスト20）より2000円札1枚（コスト3）
+    const drawer = { '2000': 1, '100': 20 };
+    const result = settleAllocation({ A: 2000, B: 2000 }, drawer);
+    expect(result.exact).toBe(true);
+    expect(result.allocation.A['2000']).toBe(1);
+    expect(result.allocation.B['100']).toBe(20);
   });
 });

@@ -15,6 +15,7 @@ import './tims.css';
 import {
   Counts,
   DENOMINATIONS,
+  GUEST_NAME,
   EventInfo,
   Item,
   LedgerEntry,
@@ -37,7 +38,9 @@ import {
 } from './lib/ledger';
 import {
   addMode,
+  archiveUser,
   cancelEntry,
+  getArchivedUsers,
   getModes,
   getStorageWarning,
   getEventData,
@@ -769,11 +772,14 @@ function UserNameScreen(props: {
   initialModes: ModeId[];
   onClose: () => void;
   onSave: (name: string, modes: ModeId[]) => Promise<void>;
+  /** 編集時のみ: このユーザーをアーカイブする（確認画面は内部で出す） */
+  onArchive?: () => Promise<void>;
 }) {
   const [name, setName] = useState(props.initialName);
   const [modes, setModes] = useState<ModeId[]>(props.initialModes);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [confirmArchive, setConfirmArchive] = useState(false);
   const valid =
     validateUserName(name, props.existingNames, props.excludeName).ok &&
     modes.length >= 1;
@@ -792,6 +798,37 @@ function UserNameScreen(props: {
       setSaving(false);
     }
   };
+  if (confirmArchive && props.onArchive) {
+    return (
+      <FullScreen code="C07CE" title="ユーザーアーカイブ確認" trackDirty={false} onClose={() => setConfirmArchive(false)}>
+        <ScreenBody>
+          <Alert severity="error" sx={{ mb: 1 }}>このユーザーをアーカイブします</Alert>
+          <Typography>
+            「{props.initialName}」はすべてのモードから除外され、ユーザー選択・
+            受取人選択に出なくなります。過去の台帳・頒布物の記録と集計・精算の
+            金額は残ります。ユーザー管理から復帰でき、復帰時はアーカイブ前の
+            所属モードに戻ります。
+          </Typography>
+        </ScreenBody>
+        <ScreenNote>アーカイブしない場合は「戻る」を押してください。</ScreenNote>
+        <ConfirmGuide verb="内容を確認後" action="アーカイブする" />
+        <ScreenActions>
+          <Button onClick={() => setConfirmArchive(false)} disabled={saving}>戻る</Button>
+          <Button
+            color="error" variant="contained" className="tbtn-set-blink" disabled={saving}
+            onClick={() => {
+              setSaving(true);
+              void props.onArchive!()
+                .then(() => props.onClose())
+                .catch(() => { setSaving(false); setConfirmArchive(false); setError('アーカイブに失敗しました'); });
+            }}
+          >
+            アーカイブする
+          </Button>
+        </ScreenActions>
+      </FullScreen>
+    );
+  }
   return (
     <FullScreen code="C07AC" title={props.title} onClose={props.onClose}>
       <ScreenBody>
@@ -846,6 +883,11 @@ function UserNameScreen(props: {
       <ConfirmGuide action="保存" />
       <ScreenActions>
         <Button onClick={props.onClose} disabled={saving}>戻る</Button>
+        {props.onArchive && (
+          <Button color="error" onClick={() => setConfirmArchive(true)} disabled={saving}>
+            アーカイブ
+          </Button>
+        )}
         <Button variant="contained" className={valid && !saving ? 'tbtn-set-blink' : undefined} onClick={() => void save()} disabled={!valid || saving}>
           {saving ? '保存中…' : '保存'}
         </Button>
@@ -859,11 +901,15 @@ function UserManageScreen(props: {
   users: UserInfo[];
   usersByMode: Record<ModeId, UserInfo[]>;
   existingNames: string[];
+  archivedUsers: UserInfo[];
   onClose: () => void;
   onAdd: (name: string, modes: ModeId[]) => Promise<void>;
   onRename: (user: UserInfo, name: string, modes: ModeId[]) => Promise<void>;
+  onArchive: (user: UserInfo, archived: boolean) => Promise<void>;
 }) {
-  const pager = usePager(props.users.length, 52, { reservedHeight: 25 });
+  const [showArchivedUsers, setShowArchivedUsers] = useState(false);
+  const listedUsers = showArchivedUsers ? props.archivedUsers : props.users;
+  const pager = usePager(listedUsers.length, 52, { reservedHeight: 25 });
   const [editing, setEditing] = useState<UserInfo | 'new' | null>(null);
   // 一覧⇔編集の内部遷移にも画面更新ラグ（走査）を適用する
   const editingMountedRef = useRef(false);
@@ -890,6 +936,7 @@ function UserManageScreen(props: {
             ? props.onAdd(name, modes)
             : props.onRename(editing, name, modes)
         }
+        onArchive={editing === 'new' ? undefined : () => props.onArchive(editing, true)}
       />
     );
   }
@@ -899,30 +946,42 @@ function UserManageScreen(props: {
           <div className="ttable-wrap tpaged-list" ref={pager.ref}>
           <div className="tlist-head"><span style={{ flex: 1 }}>ユーザー</span><span>操作</span></div>
           <List className="trows-52">
-            {props.users.slice(pager.start, pager.end).map((u) => (
+            {listedUsers.slice(pager.start, pager.end).map((u) => (
               <ListItem
                 key={u.id}
                 divider
                 secondaryAction={
-                  <IconButton transition className="tedit-btn" aria-label={`${u.name} の名前を変更`} onClick={() => setEditing(u)}>
-                    <EditIcon />
-                  </IconButton>
+                  showArchivedUsers ? (
+                    <Button size="small" onClick={() => void props.onArchive(u, false)}>
+                      復帰
+                    </Button>
+                  ) : (
+                    <IconButton transition className="tedit-btn" aria-label={`${u.name} の名前を変更`} onClick={() => setEditing(u)}>
+                      <EditIcon />
+                    </IconButton>
+                  )
                 }
               >
-                <ListItemText primary={u.name} />
+                <ListItemText
+                  primary={u.name}
+                  secondary={showArchivedUsers ? 'アーカイブ済み（全モードから除外）' : undefined}
+                />
               </ListItem>
             ))}
           </List>
           </div>
         </Box>
         <ScreenNote>
-          台帳の参照を守るため、ユーザーの削除はできません。所属モードは編集画面で変更できます。
+          台帳の参照を守るため、ユーザーの削除はできません。代わりに編集画面から
+          アーカイブできます（全モードから除外。記録と金額は残り、復帰も可能）。
+          所属モードは編集画面で変更できます。
         </ScreenNote>
         <ScreenActions className="toperation-compact">
           <PageNav pager={pager} />
           <Box sx={{ flex: 1 }} />
+          <ToggleButton checked={showArchivedUsers} label="アーカイブ済み" onChange={setShowArchivedUsers} />
           <Button onClick={props.onClose}>戻る</Button>
-          <Button className={props.users.length === 0 ? 'tbtn-set-blink' : undefined} onClick={() => setEditing('new')}>
+          <Button className={props.users.length === 0 && !showArchivedUsers ? 'tbtn-set-blink' : undefined} onClick={() => setEditing('new')}>
             ＋ ユーザー追加
           </Button>
         </ScreenActions>
@@ -1493,8 +1552,10 @@ function WithdrawScreen(props: {
   const [amount, setAmount] = useState(
     props.settlement ? countsTotal(props.settlement.counts) : 0,
   );
-  // 2段階: 1画面目=対象/金額（テンキー）、2画面目=金種調整
-  const [step, setStep] = useState<1 | 2>(1);
+  // 2段階: 1画面目=対象/金額（テンキー）、2画面目=金種調整。
+  // 精算支払いは「支払いを記録」を押したら金種配分提案の画面を直接開く
+  // （金額を変えたい場合は戻るで1画面目へ）
+  const [step, setStep] = useState<1 | 2>(props.settlement ? 2 : 1);
   const [counts, setCounts] = useState<Counts>(
     props.settlement ? normalizeCounts(props.settlement.counts) : emptyCounts(),
   );
@@ -1527,7 +1588,7 @@ function WithdrawScreen(props: {
     setStep(1);
   };
   return (
-    <FullScreen code="C07BA" title="出金記録" onClose={props.onClose}>
+    <FullScreen code="C07BA" title={props.settlement ? '精算支払い' : '出金記録'} onClose={props.onClose}>
       <ScreenBody>
         <Stack spacing={1} className="tform-stack">
           {step === 1 ? (
@@ -1560,10 +1621,12 @@ function WithdrawScreen(props: {
           ) : (
             <>
           <Typography variant="subtitle2">
-            渡す金種の調整（{props.settlement ? '渡す額' : '出金額'} {yen(amount)}）
+            {props.settlement
+              ? `金種配分提案（${target} へ ${yen(amount)}）`
+              : `渡す金種の調整（出金額 ${yen(amount)}）`}
           </Typography>
           <CountsEditor
-            code="C07BA" label={props.settlement ? '渡す金種（精算の提案が入っています）' : '出す金種（提案が入っています）'}
+            code="C07BA" label={props.settlement ? '渡す金種（提案が入っています。修正できます）' : '出す金種（提案が入っています）'}
             value={counts}
             onChange={setCounts}
             maxCounts={props.drawer}
@@ -3462,6 +3525,8 @@ export default function App() {
   // （台帳・共有カタログは名前文字列参照のため、モードを跨いだ同名は混線する）
   const allSavedNames = unionNames(
     ...modeIds.map((m) => usersByMode[m].users.map((u) => u.name)),
+    mode ? getArchivedUsers(mode).map((u) => u.name) : [],
+    [GUEST_NAME],
   );
   const eventsState = mode ? getEvents(mode) : { events: [], loaded: false };
   const currentEvent = eventsState.events.find((e) => e.id === eventId) ?? null;
@@ -3483,7 +3548,16 @@ export default function App() {
   // 集計・精算・各種選択肢は「保存済みユーザー ∪ 台帳/頒布物に現れる名前」で行い、
   // 改名伝播漏れや旧名エントリがあっても金額が消えないようにする
   const users = collectUserNames(savedUserNames, eventData.items, eventData.entries);
-  const dialogUsers = user && !users.includes(user) ? [...users, user] : users;
+  // アーカイブ済みユーザー（全モードから除外。集計・精算の金額表示には残すが、
+  // 受取人・対象などの選択肢には出さない）とゲスト判定
+  const archivedUsers = mode ? getArchivedUsers(mode) : [];
+  const archivedNames = archivedUsers.map((u) => u.name);
+  const isGuest = user === GUEST_NAME;
+  const selectableNames = (names: string[]) =>
+    names.filter((n) => n !== GUEST_NAME && !archivedNames.includes(n));
+  const dialogUsers = selectableNames(
+    user && !users.includes(user) ? [...users, user] : users,
+  );
   // 頒布物の受取人は、矢切では両支部∪（委託頒布の共有ユーザー含む）、
   // maku では自モードのユーザーから選べる
   const recipientUsers = isYakiri
@@ -3494,7 +3568,7 @@ export default function App() {
       )
     : dialogUsers;
   // 受け渡しの対象ユーザーは全モード∪から選べる
-  const transferUsers = unionNames(allSavedNames, dialogUsers);
+  const transferUsers = selectableNames(unionNames(allSavedNames, dialogUsers));
   const transferCounterparts = otherModeAggregates.map(({ mode: m, aggregates }) => ({
     mode: m,
     events: aggregates.map((a) => a.event),
@@ -3503,6 +3577,15 @@ export default function App() {
   // 他端末で自分が改名されていたら、保存済み選択を新名へ追随させる
   useEffect(() => {
     if (!mode || !user || !usersState.loaded) return;
+    if (user === GUEST_NAME) return;
+    if (archivedNames.includes(user)) {
+      // 他端末で自分がアーカイブされたら未選択に戻して選び直す
+      setSelection({ mode, user: null, eventId });
+      setSetupFromMenu(true);
+      setSetupStep('user');
+      setNotice('アーカイブされたため、ユーザーを選び直してください');
+      return;
+    }
     if (savedUserNames.includes(user)) return;
     const renamed = usersState.users.find((u) => (u.previousNames ?? []).includes(user));
     if (renamed) {
@@ -3510,7 +3593,7 @@ export default function App() {
       setNotice(`ユーザー名が「${renamed.name}」に変更されました`);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, user, eventId, usersState.loaded, JSON.stringify(usersState.users)]);
+  }, [mode, user, eventId, usersState.loaded, JSON.stringify(usersState.users), archivedNames.join(',')]);
   const agg = useMemo(
     () => aggregate(eventData.entries, users),
     // eventData は毎レンダー新しい参照になるため entries の中身で判定する
@@ -3525,7 +3608,7 @@ export default function App() {
       ? Math.min(108, Math.max(84, window.innerHeight * 0.15)) + 8
       : Math.min(260, Math.max(180, window.innerHeight * 0.36)) + 8),
     { columns: (w) => (w < 600 ? 1 : 3), reservedHeight: 56 }); // 格子直下の注記+確定案内分
-  const setupUserPager = usePager(usersState.users.length + 1,
+  const setupUserPager = usePager(usersState.users.length + 2, // ユーザー＋ゲスト＋ユーザー追加
     (w) => (w >= 900 ? 96 : 68), { columns: (w) => (w < 600 ? 2 : 3), reservedHeight: 56 }); // 格子直下の注記+確定案内分
   const setupEventPager = usePager(
     eventsState.events.filter((e) => !e.archived).length,
@@ -3657,6 +3740,29 @@ export default function App() {
   const openUserManage = (origin: UserManageOrigin) => {
     setUserManageOrigin(origin);
     setUserManageOpen(true);
+  };
+  // ユーザーのアーカイブ／復帰。自分をアーカイブしたら未選択に戻して
+  // ユーザー選択へ（自分除外と同様）。復帰はアーカイブ前の所属を復元する。
+  const archiveUserAction = async (target: UserInfo, archivedFlag: boolean) => {
+    if (!mode) return;
+    await archiveUser({
+      mode, target, archived: archivedFlag, actor: user ?? target.name,
+    });
+    if (!archivedFlag) {
+      setNotice(`ユーザー「${target.name}」を復帰しました（アーカイブ前の所属モードに戻りました）`);
+      return;
+    }
+    if (pendingUser === target.name) setPendingUser(null);
+    if (user === target.name) {
+      setSelection({ mode, user: null, eventId });
+      setUserManageOpen(false);
+      setUserNameScreen(null);
+      setSetupFromMenu(true);
+      setSetupStep('user');
+      setNotice('自分をアーカイブしたため、ユーザーを選び直してください');
+      return;
+    }
+    setNotice(`ユーザー「${target.name}」をアーカイブしました`);
   };
   // 戻る・ブラウザ戻るのどちらでも、開いた画面（メニュー／ユーザー選択）へ戻す。
   // 編集中に自分を除外して未選択になった場合だけユーザー選択へ戻す
@@ -3832,6 +3938,18 @@ export default function App() {
             {setupUserPager.end > usersState.users.length && (
             <Grid size={{ xs: 6, sm: 4 }}>
               <Button
+                className={pendingUser === GUEST_NAME ? 'tchoice-btn tbtn-immediate tbtn-selected' : 'tchoice-btn tbtn-immediate'}
+                aria-pressed={pendingUser === GUEST_NAME}
+                onClick={() => setPendingUser(pendingUser === GUEST_NAME ? null : GUEST_NAME)}
+              >
+                <span>{GUEST_NAME}</span>
+                <span className="tchoice-sub">入出金不可</span>
+              </Button>
+            </Grid>
+            )}
+            {setupUserPager.end > usersState.users.length + 1 && (
+            <Grid size={{ xs: 6, sm: 4 }}>
+              <Button
                 className={usersState.users.length === 0
                   ? 'tchoice-btn tbtn-set-blink'
                   : 'tchoice-btn'}
@@ -3843,6 +3961,7 @@ export default function App() {
             )}
           </Grid>
           {!usersState.loaded && <ScreenNote>読み込み中…</ScreenNote>}
+          <ScreenNote>ゲストは登録不要で会計できますが、予備金追加・出金などの現金入出金はできません。</ScreenNote>
           <ConfirmGuide verb="選択後" action="次へ" />
           </Box>
           </Box>
@@ -4411,13 +4530,16 @@ export default function App() {
                 </table>
               </div>
             </Box>
+            {isGuest && (
+              <ScreenNote>ゲストは予備金追加・出金・調整・受け渡し（現金入出金）ができません。</ScreenNote>
+            )}
             <Box className="toperation-row tcash-actions">
               <PageNav pager={cashPager} />
               <Box className="toperation-spacer" />
-              <Button variant="contained" className={eventData.entries.length === 0 || lowCash ? 'tbtn-set-blink' : undefined} onClick={() => setReserveOpen(true)}>準備金・予備金を追加</Button>
-              <Button variant="outlined" onClick={() => setWithdrawOpen(true)}>途中出金</Button>
-              <Button variant="outlined" onClick={() => setAdjustOpen(true)}>調整（経費・過不足）</Button>
-              <Button variant="outlined" color="secondary" onClick={() => setTransferOpen(true)}>
+              <Button variant="contained" disabled={isGuest} className={!isGuest && (eventData.entries.length === 0 || lowCash) ? 'tbtn-set-blink' : undefined} onClick={() => setReserveOpen(true)}>準備金・予備金を追加</Button>
+              <Button variant="outlined" disabled={isGuest} onClick={() => setWithdrawOpen(true)}>途中出金</Button>
+              <Button variant="outlined" disabled={isGuest} onClick={() => setAdjustOpen(true)}>調整（経費・過不足）</Button>
+              <Button variant="outlined" color="secondary" disabled={isGuest} onClick={() => setTransferOpen(true)}>
                 他モードへ受け渡し
               </Button>
             </Box>
@@ -4438,7 +4560,7 @@ export default function App() {
                     divider
                     secondaryAction={
                       e.type !== 'cancel' && !cancelled ? (
-                        <Button size="small" color="error" onClick={() => setCancelTarget(e)}>
+                        <Button size="small" color="error" disabled={isGuest && e.type !== 'sale'} onClick={() => setCancelTarget(e)}>
                           取消
                         </Button>
                       ) : undefined
@@ -4469,6 +4591,9 @@ export default function App() {
             </Paper>
             {eventData.entries.length === 0 && (
               <ScreenNote>まだ記録がありません。</ScreenNote>
+            )}
+            {isGuest && (
+              <ScreenNote>ゲストは会計以外の記録（予備金・出金・調整・受け渡し）を取り消せません。</ScreenNote>
             )}
             <Box className="toperation-row">
               <PageNav pager={historyPager} />
@@ -4686,14 +4811,17 @@ export default function App() {
               </Paper>
             )}
             </Box>
-            <Box className="toperation-row">
+            {isGuest && (
+              <ScreenNote>ゲストは精算支払い・団体間調整（現金入出金）ができません。</ScreenNote>
+            )}
+            <Box className="toperation-row tsummary-actions">
               <PageNav pager={summaryPager} />
               <Box sx={{ flex: 1 }} />
               {summaryPage.kind === 'user' && (
                 <>
                   <Button
                     variant="contained"
-                    disabled={(agg.users[summaryPage.user]?.allocation ?? 0) <= 0}
+                    disabled={isGuest || (agg.users[summaryPage.user]?.allocation ?? 0) <= 0}
                     onClick={() => setSettlementPay({
                       user: summaryPage.user,
                       counts: settlement.allocation[summaryPage.user] ?? emptyCounts(),
@@ -4704,7 +4832,7 @@ export default function App() {
                   </Button>
                   <Button
                     variant="outlined"
-                    disabled={(agg.users[summaryPage.user]?.allocation ?? 0) <= 0}
+                    disabled={isGuest || (agg.users[summaryPage.user]?.allocation ?? 0) <= 0}
                     onClick={() => setSettlementPay({
                       user: summaryPage.user,
                       counts: settlement.allocation[summaryPage.user] ?? emptyCounts(),
@@ -4915,6 +5043,9 @@ export default function App() {
           : [mode]
       }
       onClose={() => setUserNameScreen(null)}
+      onArchive={userNameScreen.target
+        ? () => archiveUserAction(userNameScreen.target!, true)
+        : undefined}
       onSave={async (name, modes) => {
         if (userNameScreen.target) {
           await editUser(userNameScreen.target, name, modes);
@@ -4930,6 +5061,8 @@ export default function App() {
       users={usersState.users}
       usersByMode={Object.fromEntries(modeIds.map((m) => [m, usersByMode[m].users]))}
       existingNames={allSavedNames}
+      archivedUsers={archivedUsers}
+      onArchive={archiveUserAction}
       onClose={closeUserManage}
       onAdd={(name, modes) => addUser(name, modes, false)}
       onRename={async (u, name, modes) => {
