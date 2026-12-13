@@ -17,7 +17,7 @@ import {
 
 /**
  * ユーザー管理まわりの純粋関数群。
- * 台帳・頒布物はユーザー名文字列で参照しているため、改名時は
+ * 台帳・商品はユーザー名文字列で参照しているため、改名時は
  * ここで変換したレコードを書き戻して伝播させる（store.renameUser）。
  */
 
@@ -30,15 +30,15 @@ export function seedUserId(mode: ModeId, index: number): string {
  * デモモード専用のサンプルユーザー一覧（本番は初期ユーザー無し）。
  * 時刻は固定値にして決定的にする。
  */
-/** 統括部・関西支部で共有するユーザー「ミチザワ」の sharedKey */
+/** 本部・支部で共有するサンプルユーザーの sharedKey */
 export const SHARED_USER_KEY = 'yakiri-michizawa';
 
 /**
  * モード間共有ユーザーの定義。modes は「モード -> そのモードの初期ユーザー
  * 一覧（BUILTIN_MODES[mode].users）での index」。
- * - ミチザワ: 統括部⇔関西支部
- * - まもうな・Azusa・方向幕量産者: maku⇔統括部（委託頒布のため。
- *   関西支部には追加しない。TS583 は maku のみ）
+ * - 山田: 本部⇔支部
+ * - 佐藤・鈴木・高橋: maku⇔本部（委託販売のため。
+ *   支部には追加しない。田中は maku のみ）
  */
 export const SHARED_USER_DEFS: {
   key: string;
@@ -200,7 +200,7 @@ export function validateUserName(
   return { ok: true, name };
 }
 
-/** 頒布物内の旧名参照（recipient / recipients / updatedBy）を新名へ。変更が無ければ null */
+/** 商品内の旧名参照（recipient / recipients / updatedBy）を新名へ。変更が無ければ null */
 export function renameInItem(item: Item, oldName: string, newName: string): Item | null {
   const recipients = itemRecipients(item);
   if (!recipients.includes(oldName) && item.updatedBy !== oldName) return null;
@@ -285,7 +285,7 @@ export function renameInEvent(
 
 /**
  * 集計・精算に使うユーザー名一覧。
- * 保存済みユーザー ∪ 台帳/頒布物に現れる名前とし、改名伝播漏れや
+ * 保存済みユーザー ∪ 台帳/商品に現れる名前とし、改名伝播漏れや
  * 旧名のまま書かれたエントリがあっても金額が集計から消えないようにする。
  * 保存済みの並び順を先に保ち、追加分は出現順に後ろへ付ける。
  */
@@ -344,7 +344,7 @@ export interface ModeDataset {
   mode: ModeId;
   users: UserInfo[];
   events: EventInfo[];
-  /** イベント別頒布物（maku の通常頒布物＋矢切の旧形式レガシー分） */
+  /** イベント別商品（maku の通常商品＋共有カタログ側の旧形式レガシー分） */
   itemsByEvent: Record<string, Item[]>;
   entriesByEvent: Record<string, LedgerEntry[]>;
 }
@@ -353,9 +353,9 @@ export interface RenamePlan {
   /** ユーザーレコードの書き込み（共有ユーザーは共有先モードぶんも） */
   userWrites: { mode: ModeId; user: UserInfo }[];
   eventWrites: { mode: ModeId; event: EventInfo }[];
-  /** イベント別頒布物への書き込み */
+  /** イベント別商品への書き込み */
   itemWrites: { eventId: string; item: Item }[];
-  /** 共有カタログ頒布物への書き込み */
+  /** 共有カタログ商品への書き込み */
   sharedItemWrites: Item[];
   entryWrites: { eventId: string; entry: LedgerEntry }[];
   /** ユーザー本体を除く書き換え件数 */
@@ -378,11 +378,11 @@ function renamedRecord(
 /**
  * ユーザー改名の書き込み計画を作る。
  *
- * - 参照伝播（イベント作成者・頒布物・台帳内の旧名）は全モードに及ぶ。
- *   共有ユーザー・委託頒布・モード間受け渡しにより、どのモードの台帳にも
+ * - 参照伝播（イベント作成者・商品・台帳内の旧名）は全モードに及ぶ。
+ *   共有ユーザー・委託販売・モード間受け渡しにより、どのモードの台帳にも
  *   他モードのユーザー名が現れ得るため。共有カタログも常に対象。
  * - ユーザーレコード自体は、共有ユーザーの場合のみ共有先モードぶんも書く
- *   （ミチザワ: 統括部＋関西支部、まもうな等: maku＋統括部）。
+ *   （山田: 本部＋支部、佐藤等: maku＋本部）。
  *   共有先にレコードがまだ無い（未初期化・未移行）場合は決定的な初期IDで
  *   新規作成し、後から初期化が旧名で上書きしないようにする。
  */

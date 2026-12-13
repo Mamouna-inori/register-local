@@ -123,7 +123,7 @@ const SCREEN_CODES = {
   user: 'D13AA',     // 駅名選択風（ユーザー選択）
   event: 'D00AA',    // イベント選択
   register: 'D01AB', // レジ
-  items: 'C07AA',    // 頒布物
+  items: 'C07AA',    // 商品
   cash: 'C08AA',     // レジ金
   history: 'S00AA',  // 履歴
   summary: 'D01AA',  // 集計・精算
@@ -135,7 +135,7 @@ const SCREEN_TITLES = {
   user: 'ユーザー選択',
   event: 'イベント選択',
   register: 'レジ',
-  items: '頒布物',
+  items: '商品',
   cash: 'レジ金',
   history: '履歴',
   summary: '集計・精算',
@@ -698,9 +698,9 @@ function UserMultiSelect(props: {
 // 略称は上部帯灰パネルと下部表示3行目（物理的に収まらない表示域）専用。
 // 選択画面・設定行・注記等は登録名そのまま（modeLabel）を使う
 const MODE_SHORT: Record<string, string> = {
-  maku: 'まく',
-  yakiri: '統括部',
-  'yakiri-kansai': '関西支部',
+  maku: 'モードA',
+  yakiri: '本部',
+  'yakiri-kansai': '支部',
 };
 
 function modeLabel(mode: ModeId): string {
@@ -743,7 +743,7 @@ function ModeAddScreen(props: {
             <TableNote severity="error">※{error}</TableNote>
           )}
           <TableNote>
-            ※追加したモードはユーザー0人から始まります。イベント・頒布物・台帳はモードごとに独立し、他モードとの受け渡しもできます。
+            ※追加したモードはユーザー0人から始まります。イベント・商品・台帳はモードごとに独立し、他モードとの受け渡しもできます。
           </TableNote>
         </div>
       </ScreenBody>
@@ -805,7 +805,7 @@ function UserNameScreen(props: {
           <Alert severity="error" sx={{ mb: 1 }}>このユーザーをアーカイブします</Alert>
           <Typography>
             「{props.initialName}」はすべてのモードから除外され、ユーザー選択・
-            受取人選択に出なくなります。過去の台帳・頒布物の記録と集計・精算の
+            受取人選択に出なくなります。過去の台帳・商品の記録と集計・精算の
             金額は残ります。ユーザー管理から復帰でき、復帰時はアーカイブ前の
             所属モードに戻ります。
           </Typography>
@@ -874,7 +874,7 @@ function UserNameScreen(props: {
           )}
           {props.excludeName && (
             <TableNote>
-              ※名前を変更すると、過去の頒布物・台帳内の「{props.excludeName}」の記録も新しい名前に書き換わります。
+              ※名前を変更すると、過去の商品・台帳内の「{props.excludeName}」の記録も新しい名前に書き換わります。
               所属から外したモードでも、過去の記録と集計は残ります。
             </TableNote>
           )}
@@ -1042,7 +1042,7 @@ interface ChangeResult {
 
 
 /**
- * 数量設定画面（レジで頒布物を押すと開く全画面）。
+ * 数量設定画面（レジで商品を押すと開く全画面）。
  * 初期値はカート内数量（無ければ1）。−＋増減とテンキー直接入力、
  * 単価×数量の小計表示。在庫上限（セット構成品競合含む）超過は
  * 警告して設定不可。0点で設定するとカートから外れる。
@@ -1083,7 +1083,7 @@ function QuantityScreen(props: {
           <table className="ttable tqty-table">
             <tbody>
               <tr>
-                <th className="col-qty-label">頒布物</th>
+                <th className="col-qty-label">商品</th>
                 <td><span className="tqty-name" title={props.item.name}>{props.item.name}</span></td>
               </tr>
               <tr>
@@ -1169,7 +1169,7 @@ function CartConfirmScreen(props: {
             <table className="ttable tconfirm-table">
               <thead>
                 <tr>
-                  <th>頒布物</th>
+                  <th>商品</th>
                   <th className="num col-confirm-price">単価</th>
                   <th className="num col-confirm-qty">数量</th>
                   <th className="num col-confirm-amount">金額</th>
@@ -2057,7 +2057,7 @@ function ItemScreen(props: {
   initial: Item | null;
   /** 新規登録時にセットとして作るか（編集時は initial の種別を引き継ぐ） */
   initialKind?: 'set';
-  /** 構成品候補を含む全頒布物 */
+  /** 構成品候補を含む全商品 */
   items: Item[];
   onClose: () => void;
   onSave: (item: Item) => void;
@@ -2130,7 +2130,7 @@ function ItemScreen(props: {
     ? `${selectedComponents.map(({ item, qty }) => `${item.name}×${qty}`).join('・')}（合計 ${yen(componentTotal)}）`
     : '未選択';
   return (
-    <FullScreen code="C07AB" title="頒布物管理" onClose={props.onClose}>
+    <FullScreen code="C07AB" title="商品管理" onClose={props.onClose}>
       <ScreenBody>
         <div className="tsetting-table-wrap">
         <div className="tsetting-table">
@@ -2358,7 +2358,7 @@ function ItemScreen(props: {
             <table className="ttable">
               <thead>
                 <tr>
-                  <th>頒布物</th>
+                  <th>商品</th>
                   <th className="num col-price">単価</th>
                   <th className="ctr col-count-ctrl">数量</th>
                 </tr>
@@ -2394,7 +2394,7 @@ function ItemScreen(props: {
                   );
                 })}
                 {candidates.length === 0 && (
-                  <tr><td colSpan={3}>構成品にできる単品頒布物がありません。先に単品を登録してください。</td></tr>
+                  <tr><td colSpan={3}>構成品にできる単品商品がありません。先に単品を登録してください。</td></tr>
                 )}
               </tbody>
             </table>
@@ -2432,7 +2432,7 @@ function EventScreen(props: {
           <div className="tsetting-table">
             <TextSettingField
               label="イベント名" code="C07AE" title="イベント名設定"
-              fieldLabel="イベント名（例: C109）"
+              fieldLabel="イベント名（例: 文化祭2026）"
               value={name} onChange={setName}
             />
             <DateSettingField
@@ -2442,7 +2442,7 @@ function EventScreen(props: {
             {!props.sharedCatalog && (
               <Select
                 code="C07AE"
-                label="頒布物をコピーする元イベント（任意）"
+                label="商品をコピーする元イベント（任意）"
                 title="コピー元選択"
                 settingLabel="コピー元"
                 separator
@@ -2458,13 +2458,13 @@ function EventScreen(props: {
           </div>
           {props.sharedCatalog ? (
             <TableNote>
-              ※頒布物一覧は矢切ディスカッション統括部と矢切ディスカッション関西支部で共通（共有カタログ）のため、
+              ※商品一覧は本部と支部で共通（共有カタログ）のため、
               イベント作成時のコピーは不要です。在庫の残数はこのイベントの
               売上から別々に計算されます。
             </TableNote>
           ) : copyFrom ? (
             <TableNote>
-              ※{copyLoading ? '頒布物を読み込み中…' : `${copyCount}件の頒布物をコピーします（在庫数は登録値のまま）。`}
+              ※{copyLoading ? '商品を読み込み中…' : `${copyCount}件の商品をコピーします（在庫数は登録値のまま）。`}
             </TableNote>
           ) : null}
         </div>
@@ -2729,7 +2729,7 @@ function PeerScreen(props: { origin: PeerOrigin; onClose: () => void; onNotice: 
 
   const roleLabel = peer.role === 'host'
     ? `親機（子機${peer.peerCount}台接続中${peer.pendingCount ? `・接続待ち${peer.pendingCount}枠` : ''}）`
-    : peer.role === 'child' ? (peer.hostEdition === 'comiket' ? '子機（コミケ版親機に接続中）' : '子機（親機に接続中）')
+    : peer.role === 'child' ? '子機（親機に接続中）'
     : peer.role === 'server-child' ? '子機（親機サーバーに接続中）'
     : '未接続（この端末のデータ）';
   const title = view === 'host' ? '端末連携 親機'
@@ -3169,7 +3169,7 @@ function PeerScreen(props: { origin: PeerOrigin; onClose: () => void; onNotice: 
   // ---------- 設定方法（話題別） ----------
   const guideRows: Record<GuideTopic, [string, string][]> = {
     host: [
-      ['コミケ版との関係', 'コミケ版を子機にはできない（コミケ版は親機専用）。コミケ版のデータを使う場合はコミケ版を親機、このローカル版を子機にする'],
+      ['相手との関係', '親機専用の相手を子機にはできない。相手のデータを使う場合は相手を親機、この端末を子機にする'],
       ['1', '「WebRTC 親機」を選び、接続コードを発行する（子機1台につき1つ）'],
       ['2', '接続コードのQRを子機で読み取る（またはコピーしてメッセージ等で送る）'],
       ['3', '子機の応答コードQRを読み取る（または貼り付けて「応答コードで接続」）'],
@@ -3177,7 +3177,7 @@ function PeerScreen(props: { origin: PeerOrigin; onClose: () => void; onNotice: 
       ['正のデータ', 'この端末のデータ。子機の書き込みはこの端末で適用され全子機へ配信される'],
     ],
     child: [
-      ['コミケ版親機', 'コミケ版（まくｩｻｧ・矢切入り）を親機にして、このローカル版を子機にできる。書き込みは親機経由でコミケ版へ反映される。逆（ローカル版親機＋コミケ版子機）は不可'],
+      ['親機について', '親機のデータをこの端末で使える。書き込みは親機経由で反映される。親機専用の相手を子機にすることはできない'],
       ['1', '「WebRTC 子機」を選び、親機の接続コードQRを読み取る（または貼り付ける）'],
       ['2', '応答コードを生成し、QRを親機で読み取ってもらう（またはコピーして送る）'],
       ['3', '親機が受け付けると接続完了し、初期選択へ移る。親機のモードを選んで使う'],
@@ -3513,7 +3513,7 @@ export default function App() {
   const savedUserNames = usersState.users.map((u) => u.name);
   const isYakiri = mode !== null && usesSharedCatalog(mode);
   // 受け渡し・未受け渡し残高の対象は自モード以外の全モード。
-  // 矢切ペアの相手支部を先頭に置き、従来のデフォルトを保つ
+  // 共有カタログペアの相手支部を先頭に置き、従来のデフォルトを保つ
   const otherModes: ModeId[] = mode
     ? modeIds.filter((m) => m !== mode).sort(
         (a, b) =>
@@ -3545,7 +3545,7 @@ export default function App() {
       });
     return { mode: m, aggregates, latest: aggregates[0] ?? null };
   });
-  // 集計・精算・各種選択肢は「保存済みユーザー ∪ 台帳/頒布物に現れる名前」で行い、
+  // 集計・精算・各種選択肢は「保存済みユーザー ∪ 台帳/商品に現れる名前」で行い、
   // 改名伝播漏れや旧名エントリがあっても金額が消えないようにする
   const users = collectUserNames(savedUserNames, eventData.items, eventData.entries);
   // アーカイブ済みユーザー（全モードから除外。集計・精算の金額表示には残すが、
@@ -3569,7 +3569,7 @@ export default function App() {
   const dialogUsers = selectableNames(
     user && !users.includes(user) ? [...users, user] : users,
   );
-  // 頒布物の受取人は、矢切では両支部∪（委託頒布の共有ユーザー含む）、
+  // 商品の受取人は、共有カタログ側では両支部∪（委託販売の共有ユーザー含む）、
   // maku では自モードのユーザーから選べる
   const recipientUsers = isYakiri
     ? unionNames(
@@ -3857,7 +3857,7 @@ export default function App() {
   }, [lowCash]);
 
   // ゲスト制限ガード: ボタンを消すだけでなく、直接遷移・状態残留でも
-  // 不可機能（頒布物/レジ金/ユーザー管理/イベント作成/取消/入出金等）に入れない。
+  // 不可機能（商品/レジ金/ユーザー管理/イベント作成/取消/入出金等）に入れない。
   // 可能: レジ打ち・履歴閲覧・端末連携・イベント選択・集計閲覧。
   useEffect(() => {
     if (!isGuest) return;
@@ -3921,7 +3921,7 @@ export default function App() {
           <ScreenNote>モードがありません。「＋ モード追加」から最初のモードを作成するか、「端末連携」で親機・サーバーのデータを使ってください</ScreenNote>
         )}
         {peerState.role === 'child' && peerState.hostEdition === 'comiket' && (
-          <ScreenNote>コミケ版親機に接続中です。コミケ版のモードは固定のため、モード追加はできません。</ScreenNote>
+          <ScreenNote>親機に接続中です。親機のモードは固定のため、モード追加はできません。</ScreenNote>
         )}
         <ConfirmGuide verb="選択後" action="次へ" />
         </Box>
@@ -4134,7 +4134,7 @@ export default function App() {
   // 右に音量・明るさ36x72）。ここはボタン2個＋エラー表示＋音/明るさのみ。
   const stateError = !notice && mode && currentEvent
     ? noItems
-      ? '頒布物未登録　頒布物画面から登録してください'
+      ? '商品未登録　商品画面から登録してください'
       : lowCash
         ? 'レジ金不足　予備金を投入してください'
         : ''
@@ -4151,7 +4151,7 @@ export default function App() {
         : peerState.role === 'host'
     ? { text: `親機（子機${peerState.peerCount}台）`, cls: 'tmsg-label' }
     : peerState.role === 'child'
-      ? { text: peerState.hostEdition === 'comiket' ? '子機（コミケ版親機接続中）' : '子機（親機接続中）', cls: 'tmsg-label' }
+      ? { text: '子機（親機接続中）', cls: 'tmsg-label' }
       : peerState.role === 'server-child'
         ? { text: '子機（サーバー接続中）', cls: 'tmsg-label' }
         : isDemo
@@ -4251,7 +4251,7 @@ export default function App() {
 
 
   // 集計・精算: ユーザー1人につき1画面（自分が先頭、以降は従来順）。
-  // 頒布物別行が多い場合はユーザー画面自体を複数ページに分け（2ページ目以降は
+  // 商品別行が多い場合はユーザー画面自体を複数ページに分け（2ページ目以降は
   // 売上集計の続きのみ）、全体集計・他モード残高・後渡しもページングする。
   // 高さ予算: スマホ640pxで本文域約408px、固定部（見出し・全体行・配分表・
   // 金種提案・他モード1件）約350pxを引いた残りを22px行で割る
@@ -4321,7 +4321,7 @@ export default function App() {
           <Grid container spacing={3} className="tmenu-grid">
             {([
               { label: 'レジ', onClick: () => setTab('register') },
-              { label: '頒布物', guestHidden: true, onClick: () => setTab('items') },
+              { label: '商品', guestHidden: true, onClick: () => setTab('items') },
               { label: 'レジ金', guestHidden: true, onClick: () => setTab('cash') },
               { label: '履歴', onClick: () => setTab('history') },
               { label: '集計・精算', onClick: () => { summaryPagerRaw.setPage(0); setTab('summary'); } },
@@ -4365,7 +4365,7 @@ export default function App() {
               <Box ref={registerPager.ref} sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
               {visibleItems.filter((i) => !i.archived).length === 0 ? (
                 <Alert severity="error">
-                  頒布物未登録　頒布物画面から登録してください
+                  商品未登録　商品画面から登録してください
                 </Alert>
               ) : (
                 <Box className="titem-grid">
@@ -4398,7 +4398,7 @@ export default function App() {
               )}
               </Box>
               <ScreenNote>
-                頒布物を押して数量を設定してください。
+                商品を押して数量を設定してください。
               </ScreenNote>
               <Box className="toperation-row tregister-actions">
                 <PageNav pager={registerPager} />
@@ -4429,11 +4429,11 @@ export default function App() {
         {tab === 'items' && (
           <Stack spacing={1} sx={{ flex: 1, minHeight: 0 }}>
             <Paper variant="outlined" sx={{ overflow: 'hidden', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-            <div className="tlist-head"><span style={{ flex: 1 }}>頒布物</span><span>操作</span></div>
+            <div className="tlist-head"><span style={{ flex: 1 }}>商品</span><span>操作</span></div>
             <Box ref={itemsPager.ref} className="tpaged-list">
             <List className="trows-64">
               {visibleItems.length === 0 && (
-                <ListItem><ListItemText primary="頒布物未登録　頒布物画面から登録してください" /></ListItem>
+                <ListItem><ListItemText primary="商品未登録　商品画面から登録してください" /></ListItem>
               )}
               {visibleItems.slice(itemsPager.start, itemsPager.end).map((item) => {
                 const remaining = remainingStock(item, agg, eventData.items);
@@ -4480,7 +4480,7 @@ export default function App() {
             </Box>
             </Paper>
             {noItems && (
-              <Alert severity="error">頒布物未登録　頒布物を登録してください</Alert>
+              <Alert severity="error">商品未登録　商品を登録してください</Alert>
             )}
             <Box className="toperation-row toperation-compact titems-actions">
               <PageNav pager={itemsPager} />
@@ -4490,7 +4490,7 @@ export default function App() {
                 ＋ セットを登録
               </Button>
               <Button variant="contained" className={visibleItems.length === 0 ? 'tbtn-set-blink' : undefined} onClick={() => setItemScreen('new')}>
-                ＋ 頒布物を登録
+                ＋ 商品を登録
               </Button>
             </Box>
           </Stack>
@@ -4662,10 +4662,10 @@ export default function App() {
                   </Typography>
                   <div className="tsummary-user-layout">
                     <div className="tsummary-section">
-                      <Typography variant="subtitle2" gutterBottom>売上集計（頒布物別）</Typography>
+                      <Typography variant="subtitle2" gutterBottom>売上集計（商品別）</Typography>
                       <div className="ttable-wrap">
                         <table className="ttable tsummary-compact">
-                          <thead><tr><th>頒布物</th><th className="num col-salesqty">販売数</th><th className="num col-amount">売上</th></tr></thead>
+                          <thead><tr><th>商品</th><th className="num col-salesqty">販売数</th><th className="num col-amount">売上</th></tr></thead>
                           <tbody>
                             {itemRows.map((r) => (
                               <tr key={r.itemId}>
@@ -4777,10 +4777,10 @@ export default function App() {
                     金種の都合でちょうど分けられないため、差額最小の配分を表示しています。差額は配分残高として残ります。
                   </Alert>
                 )}
-                <Typography variant="subtitle2" gutterBottom>頒布物別（全体）</Typography>
+                <Typography variant="subtitle2" gutterBottom>商品別（全体）</Typography>
                 <div className="ttable-wrap">
                   <table className="ttable tsummary-compact">
-                    <thead><tr><th>頒布物</th><th className="num col-salesqty">販売数</th><th className="num col-amount">売上</th></tr></thead>
+                    <thead><tr><th>商品</th><th className="num col-salesqty">販売数</th><th className="num col-amount">売上</th></tr></thead>
                     <tbody>
                       {summaryItemRows.slice(summaryPage.start, summaryPage.end).map((r) => (
                         <tr key={r.itemId}>
@@ -4994,7 +4994,7 @@ export default function App() {
       onSave={(item) => {
         writeItem(eventId, item, mode ?? undefined);
         setItemScreen(null);
-        setNotice('頒布物を保存しました');
+        setNotice('商品を保存しました');
       }}
     />
   )}

@@ -39,7 +39,7 @@ describe('ローカル保存（初期モードなし）', () => {
     expect(parsed!.events).toEqual({ 'mode-x': {} });
   });
 
-  it('JSON往復で追加モード・ユーザー・イベント・頒布物・台帳が保持される', () => {
+  it('JSON往復で追加モード・ユーザー・イベント・商品・台帳が保持される', () => {
     const db = createEmptyDb();
     addModeToDb(db, '新サークル', 'mode-x', 123);
     db.users['mode-x']['u1'] = {

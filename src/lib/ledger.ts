@@ -34,7 +34,7 @@ export interface UserSummary {
 export interface ItemSummary {
   itemId: string;
   name: string;
-  /** その頒布物自体の販売数（セットはセット点数） */
+  /** その商品自体の販売数（セットはセット点数） */
   soldQty: number;
   soldAmount: number;
   /** セット販売で構成品として消費された数（単品の在庫計算に使う） */
@@ -245,7 +245,7 @@ export function orderUsersSelfFirst(users: string[], self: string | null): strin
   return [self, ...users.filter((u) => u !== self)];
 }
 
-/** そのユーザーが受取人の頒布物別売上（取消済み会計は除く） */
+/** そのユーザーが受取人の商品別売上（取消済み会計は除く） */
 export function userItemSales(agg: Aggregate, user: string): ItemSummary[] {
   const items: Record<string, ItemSummary> = {};
   const ensure = (line: SaleLine): ItemSummary => {
@@ -283,7 +283,7 @@ export function userItemSales(agg: Aggregate, user: string): ItemSummary[] {
   return Object.values(items);
 }
 
-// ---------- セット頒布物 ----------
+// ---------- セット商品 ----------
 
 /**
  * セット価格を構成品価格（単価×数量）の比で按分する（最大剰余法）。
@@ -388,7 +388,7 @@ export function buildSaleLine(item: Item, qty: number, allItems: Item[]): SaleLi
 }
 
 /**
- * 頒布物1点で消費する単品在庫（itemId -> 数量）。
+ * 商品1点で消費する単品在庫（itemId -> 数量）。
  * セットは構成品へ展開する（入れ子セットも再帰、循環は打ち切り）。
  * 構成品が見つからない場合はそのIDのまま残し、在庫不明として扱う。
  */
@@ -418,7 +418,7 @@ export function expandRequirements(
   return out;
 }
 
-/** 頒布物の残在庫（無制限は null）。セットは構成品残在庫から算出する */
+/** 商品の残在庫（無制限は null）。セットは構成品残在庫から算出する */
 export function remainingStock(
   item: Item,
   agg: Aggregate,
@@ -476,7 +476,7 @@ export function canAddToCart(
 }
 
 /**
- * この頒布物をカートに入れられる最大数量（数量設定画面の上限）。
+ * この商品をカートに入れられる最大数量（数量設定画面の上限）。
  * 自分自身のカート内数量は除き、他のカート品目（単品＋セット展開分）の
  * 消費を差し引いて判定する。無制限なら null。
  */
@@ -533,7 +533,7 @@ interface JournalRow {
  * 台帳を複式簿記形式のCSV文字列にする（UTF-8 BOM付き、会計ソフト取込想定）。
  * 列: 日付,借方科目,借方金額,貸方科目,貸方金額,摘要,相手/ユーザー,モード,イベント,操作者,台帳ID
  * 科目対応:
- * - 売上: 借方 現金 / 貸方 売上高（受取人別按分で1行ずつ、摘要に頒布物名×数量）
+ * - 売上: 借方 現金 / 貸方 売上高（受取人別按分で1行ずつ、摘要に商品名×数量）
  * - 予備金: 借方 現金 / 貸方 預り金（入れたユーザー）
  * - 出金・精算支払い: 借方 預り金 / 貸方 現金
  * - 調整: 増額（現金余剰・お釣り差額の不足分）は借方 現金 / 貸方 雑収入、

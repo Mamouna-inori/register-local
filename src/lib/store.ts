@@ -15,7 +15,7 @@ import {
  * 追加API: getModes / addMode / getStorageWarning。
  * 初期モード・初期ユーザーは無く、初回起動はモード0件から始まる
  * （デモモードのみサンプル入り）。追加したモード・ユーザー・イベント・
- * 頒布物・台帳は全てこの保存層経由で localStorage に保存される。
+ * 商品・台帳は全てこの保存層経由で localStorage に保存される。
  */
 export const isDemo =
   typeof window !== 'undefined' &&
@@ -30,7 +30,8 @@ export function newId(): string {
 // 空の状態から始めるためのキー更新。旧キーのデータは端末に残っても無視される。
 export const DB_STORAGE_KEY = 'register-local-db-v2';
 const DB_KEY = DB_STORAGE_KEY;
-const DEMO_KEY = 'register-local-demo-v1';
+// v2: デモのモード・ユーザー・品名・イベント名を中立表記へ差し替えたため更新
+const DEMO_KEY = 'register-local-demo-v2';
 
 type Listener = () => void;
 const listeners = new Set<Listener>();
@@ -70,51 +71,51 @@ export function createSeedDb(): LocalDb {
 
 function seedSharedItems(now: number): Record<string, Item> {
   return {
-    'demo-shared-1': { id: 'demo-shared-1', name: '矢切新刊（共有カタログ）', price: 1000, stock: 30, recipient: 'ミチザワ', updatedAt: now, updatedBy: 'ミチザワ' },
-    'demo-shared-2': { id: 'demo-shared-2', name: '矢切既刊（共有カタログ）', price: 500, stock: 20, recipient: 'P', updatedAt: now, updatedBy: 'P' },
-    'demo-shared-3': { id: 'demo-shared-3', name: '委託新刊（まもうな）', price: 800, stock: 10, recipient: 'まもうな', updatedAt: now, updatedBy: 'まもうな' },
+    'demo-shared-1': { id: 'demo-shared-1', name: '共有商品A（共有カタログ）', price: 1000, stock: 30, recipient: '山田', updatedAt: now, updatedBy: '山田' },
+    'demo-shared-2': { id: 'demo-shared-2', name: '共有商品B（共有カタログ）', price: 500, stock: 20, recipient: '伊藤', updatedAt: now, updatedBy: '伊藤' },
+    'demo-shared-3': { id: 'demo-shared-3', name: '委託商品（佐藤）', price: 800, stock: 10, recipient: '佐藤', updatedAt: now, updatedBy: '佐藤' },
   };
 }
 
 function seedDemoDb(): LocalDb {
   const now = Date.now();
   const db = createSeedDb();
-  const evMaku: EventInfo = { id: 'demo-maku-1', name: 'C109（デモ）', date: '2026-12-31', createdAt: now, createdBy: 'まもうな' };
-  const evYakiri: EventInfo = { id: 'demo-yakiri-1', name: 'C109（デモ）', date: '2026-12-31', createdAt: now, createdBy: 'ミチザワ' };
-  const evKansai: EventInfo = { id: 'demo-yakiri-kansai-1', name: '関西イベント（デモ）', date: '2026-12-31', createdAt: now, createdBy: 'ミチザワ' };
+  const evMaku: EventInfo = { id: 'demo-maku-1', name: 'サンプルイベントA（デモ）', date: '2026-11-03', createdAt: now, createdBy: '佐藤' };
+  const evYakiri: EventInfo = { id: 'demo-yakiri-1', name: 'サンプルイベントB（デモ）', date: '2026-11-03', createdAt: now, createdBy: '山田' };
+  const evKansai: EventInfo = { id: 'demo-yakiri-kansai-1', name: 'サンプルイベントB支部（デモ）', date: '2026-11-03', createdAt: now, createdBy: '山田' };
   db.events = { maku: { [evMaku.id]: evMaku }, yakiri: { [evYakiri.id]: evYakiri }, 'yakiri-kansai': { [evKansai.id]: evKansai } };
   db.items = {
     [evMaku.id]: {
-      'demo-item-1': { id: 'demo-item-1', name: '新刊「方向幕データベース」', price: 1000, stock: 55, recipient: 'まもうな', updatedAt: now, updatedBy: 'まもうな' },
-      'demo-item-2': { id: 'demo-item-2', name: '既刊', price: 1500, stock: 20, recipient: 'Azusa', updatedAt: now, updatedBy: 'Azusa' },
-      'demo-set-1': { id: 'demo-set-1', name: '新刊＋ステッカーセット', price: 1200, stock: null, recipient: 'まもうな', kind: 'set', components: [{ itemId: 'demo-item-1', qty: 1 }, { itemId: 'demo-item-3', qty: 1 }], updatedAt: now, updatedBy: 'まもうな' },
-      'demo-item-3': { id: 'demo-item-3', name: 'ステッカー', price: 300, stock: null, recipient: 'TS583', updatedAt: now, updatedBy: 'TS583' },
-      'demo-item-4': { id: 'demo-item-4', name: '無料ペーパー', price: 0, stock: 100, recipient: '方向幕量産者', updatedAt: now, updatedBy: '方向幕量産者' },
+      'demo-item-1': { id: 'demo-item-1', name: '書籍A', price: 1000, stock: 55, recipient: '佐藤', updatedAt: now, updatedBy: '佐藤' },
+      'demo-item-2': { id: 'demo-item-2', name: '書籍B', price: 1500, stock: 20, recipient: '鈴木', updatedAt: now, updatedBy: '鈴木' },
+      'demo-set-1': { id: 'demo-set-1', name: '書籍A＋ステッカーセット', price: 1200, stock: null, recipient: '佐藤', kind: 'set', components: [{ itemId: 'demo-item-1', qty: 1 }, { itemId: 'demo-item-3', qty: 1 }], updatedAt: now, updatedBy: '佐藤' },
+      'demo-item-3': { id: 'demo-item-3', name: 'ステッカー', price: 300, stock: null, recipient: '田中', updatedAt: now, updatedBy: '田中' },
+      'demo-item-4': { id: 'demo-item-4', name: '無料チラシ', price: 0, stock: 100, recipient: '高橋', updatedAt: now, updatedBy: '高橋' },
     },
     [evYakiri.id]: {}, [evKansai.id]: {},
   };
   db.sharedItems = seedSharedItems(now);
   db.ledger = {
     [evMaku.id]: {
-      'demo-entry-1': { id: 'demo-entry-1', type: 'reserve', createdAt: now - 3600_000, actor: 'まもうな', target: 'まもうな', counts: { '1000': 10, '500': 10, '100': 20 }, note: '準備金（デモ）' },
-      'demo-entry-2': { id: 'demo-entry-2', type: 'sale', createdAt: now - 1800_000, actor: 'Azusa', items: [
-        { itemId: 'demo-item-1', name: '新刊「方向幕データベース」', price: 1000, qty: 2, recipient: 'まもうな' },
-        { itemId: 'demo-item-3', name: 'ステッカー', price: 300, qty: 1, recipient: 'TS583' },
+      'demo-entry-1': { id: 'demo-entry-1', type: 'reserve', createdAt: now - 3600_000, actor: '佐藤', target: '佐藤', counts: { '1000': 10, '500': 10, '100': 20 }, note: '準備金（デモ）' },
+      'demo-entry-2': { id: 'demo-entry-2', type: 'sale', createdAt: now - 1800_000, actor: '鈴木', items: [
+        { itemId: 'demo-item-1', name: '書籍A', price: 1000, qty: 2, recipient: '佐藤' },
+        { itemId: 'demo-item-3', name: 'ステッカー', price: 300, qty: 1, recipient: '田中' },
       ], total: 2300, received: { '5000': 1 }, change: { '1000': 2, '500': 1, '100': 2 } },
     },
     [evYakiri.id]: {
-      'demo-yakiri-entry-1': { id: 'demo-yakiri-entry-1', type: 'reserve', createdAt: now - 3600_000, actor: 'ミチザワ', target: 'ミチザワ', counts: { '1000': 5, '500': 10, '100': 20 }, note: '準備金（デモ）' },
-      'demo-yakiri-entry-2': { id: 'demo-yakiri-entry-2', type: 'sale', createdAt: now - 1800_000, actor: 'P', items: [
-        { itemId: 'demo-shared-2', name: '矢切既刊（共有カタログ）', price: 500, qty: 2, recipient: 'P' },
+      'demo-yakiri-entry-1': { id: 'demo-yakiri-entry-1', type: 'reserve', createdAt: now - 3600_000, actor: '山田', target: '山田', counts: { '1000': 5, '500': 10, '100': 20 }, note: '準備金（デモ）' },
+      'demo-yakiri-entry-2': { id: 'demo-yakiri-entry-2', type: 'sale', createdAt: now - 1800_000, actor: '伊藤', items: [
+        { itemId: 'demo-shared-2', name: '共有商品B（共有カタログ）', price: 500, qty: 2, recipient: '伊藤' },
       ], total: 1000, received: { '1000': 1 }, change: {} },
-      'demo-yakiri-entry-3': { id: 'demo-yakiri-entry-3', type: 'sale', createdAt: now - 900_000, actor: 'ミチザワ', items: [
-        { itemId: 'demo-shared-3', name: '委託新刊（まもうな）', price: 800, qty: 2, recipient: 'まもうな' },
+      'demo-yakiri-entry-3': { id: 'demo-yakiri-entry-3', type: 'sale', createdAt: now - 900_000, actor: '山田', items: [
+        { itemId: 'demo-shared-3', name: '委託商品（佐藤）', price: 800, qty: 2, recipient: '佐藤' },
       ], total: 1600, received: { '1000': 2 }, change: { '100': 4 } },
     },
     [evKansai.id]: {
-      'demo-kansai-entry-1': { id: 'demo-kansai-entry-1', type: 'reserve', createdAt: now - 3600_000, actor: 'ミチザワ', target: 'ミチザワ', counts: { '1000': 5, '500': 10, '100': 20 }, note: '準備金（デモ）' },
-      'demo-kansai-entry-2': { id: 'demo-kansai-entry-2', type: 'sale', createdAt: now - 900_000, actor: 'ミチザワ', items: [
-        { itemId: 'demo-shared-1', name: '矢切新刊（共有カタログ）', price: 1000, qty: 3, recipient: 'ミチザワ' },
+      'demo-kansai-entry-1': { id: 'demo-kansai-entry-1', type: 'reserve', createdAt: now - 3600_000, actor: '山田', target: '山田', counts: { '1000': 5, '500': 10, '100': 20 }, note: '準備金（デモ）' },
+      'demo-kansai-entry-2': { id: 'demo-kansai-entry-2', type: 'sale', createdAt: now - 900_000, actor: '山田', items: [
+        { itemId: 'demo-shared-1', name: '共有商品A（共有カタログ）', price: 1000, qty: 3, recipient: '山田' },
       ], total: 3000, received: { '5000': 1 }, change: { '1000': 2 } },
     },
   };
@@ -533,7 +534,7 @@ export async function saveUserWithModes(args: {
 /**
  * ユーザーのアーカイブ／復帰（削除の代替）。
  * アーカイブで全モードから除外され、復帰でアーカイブ前の所属を復元する。
- * 台帳・頒布物の名前参照は残り、集計・精算の金額は消えない。
+ * 台帳・商品の名前参照は残り、集計・精算の金額は消えない。
  * 子機接続中は操作を親機へ転送し、表示中オーバーレイにも楽観適用する。
  */
 export async function archiveUser(args: {

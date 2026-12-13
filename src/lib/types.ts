@@ -23,16 +23,16 @@ export interface ModeDef {
  * yakiri / yakiri-kansai のIDは共有カタログ判定（usesSharedCatalog）にも使う。
  */
 export const BUILTIN_MODES: Record<BuiltinModeId, { label: string; users: string[] }> = {
-  maku: { label: 'まくｩｻｧゴハまもLaboのLED奇想録所', users: ['まもうな', 'Azusa', '方向幕量産者', 'TS583'] },
-  // まもうな・Azusa・方向幕量産者は maku と共有ユーザー（委託頒布のため統括部にも属する）
-  yakiri: { label: '矢切ディスカッション統括部', users: ['ミチザワ', 'P', 'ひかみな', 'レイラー', 'まもうな', 'Azusa', '方向幕量産者'] },
-  // 関西支部はミチザワのみ初期登録。他の支部ユーザーはユーザー追加で足す
-  'yakiri-kansai': { label: '矢切ディスカッション関西支部', users: ['ミチザワ'] },
+  maku: { label: 'サンプルモードA', users: ['佐藤', '鈴木', '高橋', '田中'] },
+  // 佐藤・鈴木・高橋は maku と共有ユーザー（委託販売のため本部にも属する）
+  yakiri: { label: 'サンプルモードB（本部）', users: ['山田', '伊藤', '渡辺', '中村', '佐藤', '鈴木', '高橋'] },
+  // 支部は山田のみ初期登録。他の支部ユーザーはユーザー追加で足す
+  'yakiri-kansai': { label: 'サンプルモードB（支部）', users: ['山田'] },
 };
 
 /**
- * 矢切ディスカッションの支部グループ。統括部と関西支部は
- * 頒布物一覧（共有カタログ）とユーザー「ミチザワ」を共有し、
+ * サンプルモードBの支部グループ。本部と支部は
+ * 商品一覧（共有カタログ）とユーザー「山田」を共有し、
  * イベント・台帳・レジ金・精算は支部ごとに分離する。
  */
 export const MODES = BUILTIN_MODES;
@@ -62,7 +62,7 @@ export function validateModeName(
 
 export const YAKIRI_MODES: ModeId[] = ['yakiri', 'yakiri-kansai'];
 
-/** 頒布物の共有カタログを使うモードか（統括部・関西支部） */
+/** 商品の共有カタログを使うモードか（本部・支部） */
 export function usesSharedCatalog(mode: ModeId): boolean {
   return YAKIRI_MODES.includes(mode);
 }
@@ -71,8 +71,8 @@ export function usesSharedCatalog(mode: ModeId): boolean {
 export const ALL_MODES: ModeId[] = ['maku', 'yakiri', 'yakiri-kansai'];
 
 /**
- * 改名の参照伝播が及ぶモード群。共有ユーザー・委託頒布・モード間受け渡しにより
- * どのモードの台帳・頒布物にも他モードのユーザー名が現れ得るため、全モードに伝播させる。
+ * 改名の参照伝播が及ぶモード群。共有ユーザー・委託販売・モード間受け渡しにより
+ * どのモードの台帳・商品にも他モードのユーザー名が現れ得るため、全モードに伝播させる。
  * allModes には追加モードを含む現在の全モードIDを渡す。
  */
 export function siblingModes(_mode: ModeId, allModes: ModeId[] = ALL_MODES): ModeId[] {
@@ -91,19 +91,19 @@ export interface UserInfo {
   previousNames?: string[];
   /**
    * モード間で同一人物として共有するユーザーのキー
-   * （ミチザワ: 統括部⇔関西支部、まもうな/Azusa/方向幕量産者: maku⇔統括部）。
+   * （山田: 本部⇔支部、佐藤/鈴木/高橋: maku⇔本部）。
    * 共有先モードのレコードに同じ値が入り、改名は全てへ伝播する。
    */
   sharedKey?: string;
   /**
    * そのモードから除外された墓標レコード。物理削除すると初期ユーザー補完で
-   * 復活するため、除外はこの印で表す。台帳・頒布物の名前参照は残り、
+   * 復活するため、除外はこの印で表す。台帳・商品の名前参照は残り、
    * 集計は保存ユーザー∪台帳出現名で行うため金額は消えない。
    */
   excluded?: boolean;
   /**
    * ユーザーアーカイブ（削除の代替）。全モードから除外され、
-   * ユーザー選択・受取人選択等に出なくなる。台帳・頒布物の名前参照と
+   * ユーザー選択・受取人選択等に出なくなる。台帳・商品の名前参照と
    * 集計・精算の金額は残る。復帰時は archivedFromModes の所属を復元する。
    */
   archived?: boolean;
@@ -120,7 +120,7 @@ export interface EventInfo {
   archived?: boolean;
 }
 
-/** セット頒布物の構成品（既存の単品頒布物×数量） */
+/** セット商品の構成品（既存の単品商品×数量） */
 export interface ItemComponent {
   itemId: string;
   qty: number;
@@ -144,7 +144,7 @@ export interface Item {
    * recipient 1人として読み込む（itemRecipients 参照）。
    */
   recipients?: string[];
-  /** 'set' の場合のみセット頒布物。未設定は単品（既存データ互換） */
+  /** 'set' の場合のみセット商品。未設定は単品（既存データ互換） */
   kind?: 'set';
   /** セットの構成品（単品では未設定） */
   components?: ItemComponent[];
@@ -167,7 +167,7 @@ export function normalizeRecipients(value: unknown): string[] {
 }
 
 /**
- * 頒布物の売上受取人一覧。recipients があればそれを、
+ * 商品の売上受取人一覧。recipients があればそれを、
  * 無ければ従来の単一 recipient を1人として返す（既存データ互換）。
  */
 export function itemRecipients(item: Pick<Item, 'recipient' | 'recipients'>): string[] {
@@ -208,7 +208,7 @@ export function normalizeComponents(value: unknown): ItemComponent[] {
 }
 
 /**
- * 頒布物の正規化。stock 欠落＝無制限（null）として扱う（旧形式データ互換）。
+ * 商品の正規化。stock 欠落＝無制限（null）として扱う（旧形式データ互換）。
  */
 export function normalizeItem(item: Item): Item {
   const stock = (item as { stock?: unknown }).stock;

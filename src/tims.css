@@ -413,13 +413,13 @@ table.tchange-table{font-size:20px;font-family:var(--font-dot)}
   .tsummary-layout>*{min-width:0}
 }
 
-/* ---- 全画面統一監査（2026-12-12）: 選択肢・頒布物も通常ボタンと同じベベル格子 ---- */
+/* ---- 全画面統一監査（2026-12-12）: 選択肢・商品も通常ボタンと同じベベル格子 ---- */
 .tchoice-btn{width:100%;min-width:0;height:60px;flex-direction:column;gap:2px;padding:8px;overflow:hidden}
 .tchoice-btn>*{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tchoice-sub{color:var(--text-dim);font-size:14px}
 .tbtn-selected .tchoice-sub{color:#000}
 @media (min-width:900px){.tchoice-btn{height:88px}}
-/* レジ画面: 頒布物ベベルボタン格子＋カート黒地表。PCは全面配分 */
+/* レジ画面: 商品ベベルボタン格子＋カート黒地表。PCは全面配分 */
 .tregister-layout{flex:1;min-height:0;display:flex;flex-direction:column;gap:8px}
 .tregister-items{flex:1;min-height:0;overflow:hidden}
 .titem-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;align-content:start}
@@ -557,7 +557,7 @@ table.tsummary-compact th,table.tsummary-compact td{height:22px;padding:0 6px}
     gap:12px 16px;align-items:start}
 }
 
-/* ---- セット頒布物の構成品選択（C07AB） ---- */
+/* ---- セット商品の構成品選択（C07AB） ---- */
 .tset-components{min-width:0}
 @media (min-width:900px){.tform-stack>.tset-components{grid-column:1/-1}}
 .tset-components-table{
@@ -788,7 +788,7 @@ table.tsummary-compact th,table.tsummary-compact td{height:22px;padding:0 6px}
 .tsummary-transfer-row{line-height:24px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tsummary-compact td:first-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
-/* 操作段がスマホ幅で折り返す画面（選択・頒布物・会計確認・ユーザー管理）は
+/* 操作段がスマホ幅で折り返す画面（選択・商品・会計確認・ユーザー管理）は
    ページングボタンと操作ボタンを詰めて、折り返しても2段以内に収める */
 @media (max-width:599px){
   .toperation-compact{gap:4px;padding:6px 4px}
@@ -815,7 +815,7 @@ table.tsummary-compact th,table.tsummary-compact td{height:22px;padding:0 6px}
   table.tchange-table{font-size:18px}
   .tchange-table th,.tchange-table td{height:27px;padding:0 6px}
   .tcash-denom-table th,.tcash-denom-table td{height:20px;padding:0 6px}
-  /* 集計・精算の固定部を詰める（頒布物別行のページング予算を確保） */
+  /* 集計・精算の固定部を詰める（商品別行のページング予算を確保） */
   .tsummary-paper{padding:8px!important}
   .tsummary-denom{line-height:1.4;padding:2px 8px}
   .tsummary-denom-part{margin-right:10px}

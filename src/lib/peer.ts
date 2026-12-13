@@ -6,10 +6,11 @@ import {
 /**
  * 端末連携: 複数端末の親子連携。
  *
- * 版の組み合わせ（2026-12-13）: コミケ版（元版・Firebase）は親機専用で、
- * ローカル版（TIMSレジ）が子機になる組み合わせを許可する。逆（ローカル版
- * 親機＋コミケ版子機）は不可で、接続コードの版識別（edition）で検知して
- * エラーメッセージで弾く（元版側には子機UI自体が無い二重防御）。
+ * 版の組み合わせ（2026-12-13）: 親機専用の相手（edition='comiket'）を
+ * 親機、このローカル版（TIMSレジ）を子機にする組み合わせを許可する。
+ * 逆（この版が親機＋親機専用の相手が子機）は不可で、接続コードの
+ * 版識別（edition）で検知してエラーメッセージで弾く。表示文言は
+ * 相手の素性を示さない中立な表現にする。
  *
  * 方式A WebRTC手動ペアリング: サーバー不要。親機が接続コード（SDP offer）を
  *   出し、子機が応答コード（SDP answer）を返す往復で直接つながる。
@@ -41,7 +42,7 @@ export interface PeerState {
   disconnectKind: '' | 'child' | 'server' | 'host';
   /** サーバー方式で通信断・自動再接続中か（告知を閉じても下部表示に残す） */
   serverOutage: boolean;
-  /** 子機接続中の親機の版（'comiket'=コミケ版親機。モード追加不可等の判定用） */
+  /** 子機接続中の親機の版（'comiket'=親機専用の相手。モード追加不可等の判定用） */
   hostEdition: '' | PeerEdition;
   /** 接続中の親機がゲストか（trueなら子機はゲストのみ選択可） */
   hostGuest: boolean;
@@ -72,9 +73,9 @@ export function clearDisconnectNotice() {
   if (state.disconnectNotice) setState({ disconnectNotice: '', disconnectKind: '' });
 }
 
-// ---- シグナリングコードの符号化（SDPをgzip圧縮＋base64url） ----
+// ---- シグナリングコードの符号化（v2短縮バイナリ＋base64url、旧v1互換） ----
 const CODE_PREFIX = 'TIMS1.';
-/** 版識別: 'comiket'=コミケ版（元版・親機専用）／'local'=ローカル版（TIMSレジ） */
+/** 版識別: 'comiket'=親機専用の相手／'local'=ローカル版（TIMSレジ） */
 export type PeerEdition = 'comiket' | 'local';
 export const THIS_EDITION: PeerEdition = 'local';
 export interface SignalPayload {
@@ -85,14 +86,14 @@ export interface SignalPayload {
   hostGuest?: boolean;
 }
 /**
- * 応答コードを受け付けてよいか判定する。コミケ版は親機専用のため、
- * コミケ版からの応答（＝コミケ版を子機にする逆接続）はエラーメッセージで
- * 弾く。版識別の無い旧ローカル版コードは従来通り受け付ける。
+ * 応答コードを受け付けてよいか判定する。親機専用の相手からの応答
+ * （＝その相手を子機にする逆接続）はエラーメッセージで弾く。
+ * 版識別の無い旧コードは従来通り受け付ける。
  */
 export function answerRejection(payload: SignalPayload): string | null {
   if (payload.edition === 'comiket') {
-    return 'コミケ版は子機になれません（コミケ版は親機専用です）。' +
-      'コミケ版を親機、ローカル版（TIMSレジ）を子機にして接続してください';
+    return 'この相手は子機になれません（親機専用のため）。' +
+      '相手を親機、この端末を子機にして接続してください';
   }
   return null;
 }
@@ -123,28 +124,430 @@ async function gunzip(bytes: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-export async function encodeSignal(payload: SignalPayload): Promise<string> {
-  const raw = new TextEncoder().encode(JSON.stringify(payload));
-  const gz = await gzip(raw);
-  // 'g'=gzip圧縮、'r'=無圧縮（CompressionStreamが無い環境向け）
-  return CODE_PREFIX + (gz ? `g${bytesToBase64Url(gz)}` : `r${bytesToBase64Url(raw)}`);
-}
 /**
  * QRコードで読み取りやすくするため、DataChannel接続に不要なSDP行を落とす。
  * 残すのは v/o/s/t/m/c と ice-ufrag/ice-pwd/fingerprint/setup/mid/
- * sctp-port/candidate 等の接続必須行のみ。候補行は経路そのものなので残す。
+ * sctp-port/max-message-size/candidate 等の接続必須行のみ。候補行は経路
+ * そのものなので残す。v2短縮符号化の抽出元でもあるため、
+ * max-message-size は落とさない（v2では可変長整数で保持する）。
  */
 export function stripSdp(sdp: string): string {
   const dropPrefixes = [
     'a=group:', 'a=extmap', 'a=msid-semantic:', 'a=ice-options:',
-    'a=max-message-size:', 'a=rtcp-mux', 'a=rtcp-rsize',
+    'a=rtcp-mux', 'a=rtcp-rsize',
   ];
   return sdp.split(/\r\n|\n/)
     .filter((line) => line && !dropPrefixes.some((p) => line.startsWith(p)))
     .join('\r\n') + '\r\n';
 }
+
+// ---- v2短縮符号化（必須項目のみバイナリ詰め＋base64url） ----
+// SDPの定型行（v/o/s/t/m/c、group、ice-options等）は受信側でテンプレート
+// から再構成し、コードには kind/edition/hostGuest/setup、ice-ufrag、
+// ice-pwd、fingerprint(sha-256 32バイト)、mid、sctp-port、
+// max-message-size、ICE候補だけを詰める。候補は foundation/component(1
+// のみ。rtcp用component 2はDataChannelに不要なので落とす)/protocol/
+// priority/address/port/type を保持し、srflx等の raddr/rport と
+// generation等の拡張属性は接続判定に使われないため落とす。host/srflx/
+// prflx/relay・UDP/TCP(tcptype付き)・IPv4/IPv6/mDNSホスト名
+// （<uuid>.local は16バイトに詰める）はすべて保持し、完全重複候補だけ
+// 除去する。抽出できないSDP（sha-256以外のfingerprint、複数m行、候補
+// なし、解釈できない候補等）は旧v1形式（stripSdp＋gzip）で発行する。
+// 受信はv1/v2両対応（旧版が発行したコードも読める）。
+const CODE_PREFIX_V2 = 'TIMS2.';
+const SETUP_VALUES = ['actpass', 'active', 'passive', 'holdconn'] as const;
+const CANDIDATE_TYPES = ['host', 'srflx', 'prflx', 'relay'] as const;
+const TCP_TYPES = ['active', 'passive', 'so'] as const;
+
+interface PackedCandidate {
+  foundation: string;
+  protocol: 'udp' | 'tcp';
+  priority: number;
+  /** 0=IPv4 1=IPv6 2=<uuid>.local 3=ホスト名文字列 */
+  addrKind: 0 | 1 | 2 | 3;
+  addrBytes: number[]; // addrKind 0/1/2 のとき
+  addrText: string; // addrKind 3 のとき
+  port: number;
+  type: (typeof CANDIDATE_TYPES)[number];
+  tcpType: (typeof TCP_TYPES)[number] | null;
+}
+interface PackedSignal {
+  ufrag: string;
+  pwd: string;
+  mid: string;
+  fingerprint: number[]; // 32バイト
+  setup: (typeof SETUP_VALUES)[number];
+  sctpPort: number;
+  maxMessageSize: number; // 0=SDPに無し
+  candidates: PackedCandidate[];
+}
+
+function isAsciiToken(text: string): boolean {
+  return text.length > 0 && text.length <= 255 && /^[\x21-\x7e]+$/.test(text);
+}
+function parseIpv4(text: string): number[] | null {
+  const parts = text.split('.');
+  if (parts.length !== 4) return null;
+  const bytes: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const n = Number(part);
+    if (n > 255) return null;
+    bytes.push(n);
+  }
+  return bytes;
+}
+function parseIpv6(text: string): number[] | null {
+  let body = text;
+  // 末尾のIPv4埋め込み（::ffff:192.168.0.1 等）を2グループへ変換
+  const lastColon = body.lastIndexOf(':');
+  if (lastColon >= 0 && body.slice(lastColon + 1).includes('.')) {
+    const v4 = parseIpv4(body.slice(lastColon + 1));
+    if (!v4) return null;
+    const hi = ((v4[0] << 8) | v4[1]).toString(16);
+    const lo = ((v4[2] << 8) | v4[3]).toString(16);
+    body = `${body.slice(0, lastColon)}:${hi}:${lo}`;
+  }
+  const halves = body.split('::');
+  if (halves.length > 2) return null;
+  const parseGroups = (s: string): number[] | null => {
+    if (s === '') return [];
+    const groups: number[] = [];
+    for (const g of s.split(':')) {
+      if (!/^[0-9a-fA-F]{1,4}$/.test(g)) return null;
+      groups.push(parseInt(g, 16));
+    }
+    return groups;
+  };
+  let groups: number[];
+  if (halves.length === 2) {
+    const left = parseGroups(halves[0]);
+    const right = parseGroups(halves[1]);
+    if (!left || !right || left.length + right.length > 7) return null;
+    groups = [...left, ...Array(8 - left.length - right.length).fill(0), ...right];
+  } else {
+    const all = parseGroups(body);
+    if (!all || all.length !== 8) return null;
+    groups = all;
+  }
+  const bytes: number[] = [];
+  for (const g of groups) bytes.push(g >> 8, g & 0xff);
+  return bytes;
+}
+function formatIpv6(bytes: number[]): string {
+  const groups: number[] = [];
+  for (let i = 0; i < 16; i += 2) groups.push((bytes[i] << 8) | bytes[i + 1]);
+  // 最長の0連続（2グループ以上）を :: に圧縮する
+  let bestStart = -1;
+  let bestLen = 0;
+  for (let i = 0; i < 8;) {
+    if (groups[i] !== 0) { i += 1; continue; }
+    let j = i;
+    while (j < 8 && groups[j] === 0) j += 1;
+    if (j - i > bestLen) { bestStart = i; bestLen = j - i; }
+    i = j;
+  }
+  const hex = groups.map((g) => g.toString(16));
+  if (bestLen < 2) return hex.join(':');
+  const left = hex.slice(0, bestStart).join(':');
+  const right = hex.slice(bestStart + bestLen).join(':');
+  return `${left}::${right}`;
+}
+function parseCandidateAddress(text: string):
+  Pick<PackedCandidate, 'addrKind' | 'addrBytes' | 'addrText'> | null {
+  const v4 = parseIpv4(text);
+  if (v4) return { addrKind: 0, addrBytes: v4, addrText: '' };
+  if (text.includes(':') && !text.includes('%')) {
+    const v6 = parseIpv6(text);
+    if (v6) return { addrKind: 1, addrBytes: v6, addrText: '' };
+    return null;
+  }
+  const uuid = /^([0-9a-fA-F]{8})-([0-9a-fA-F]{4})-([0-9a-fA-F]{4})-([0-9a-fA-F]{4})-([0-9a-fA-F]{12})\.local$/.exec(text);
+  if (uuid) {
+    const hex = uuid.slice(1).join('');
+    const bytes: number[] = [];
+    for (let i = 0; i < 32; i += 2) bytes.push(parseInt(hex.slice(i, i + 2), 16));
+    return { addrKind: 2, addrBytes: bytes, addrText: '' };
+  }
+  // mDNS名・ゾーン付きIPv6等は文字列のまま保持する
+  if (isAsciiToken(text)) return { addrKind: 3, addrBytes: [], addrText: text };
+  return null;
+}
+function formatCandidateAddress(c: PackedCandidate): string {
+  if (c.addrKind === 0) return c.addrBytes.join('.');
+  if (c.addrKind === 1) return formatIpv6(c.addrBytes);
+  if (c.addrKind === 2) {
+    const hex = c.addrBytes.map((b) => b.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}.local`;
+  }
+  return c.addrText;
+}
+
+/** SDPからv2に必要な項目を抽出する。抽出できない場合はnull（v1で発行） */
+export function extractPackedSignal(sdp: string): PackedSignal | null {
+  const lines = sdp.split(/\r\n|\n/).filter((line) => line.length > 0);
+  const mLines = lines.filter((line) => line.startsWith('m='));
+  if (mLines.length !== 1) return null;
+  const mParts = mLines[0].split(' ');
+  if (mParts[0] !== 'm=application' || !mParts[2]?.includes('DTLS/SCTP') ||
+      mParts[3] !== 'webrtc-datachannel') return null;
+  const attr = (name: string): string | null => {
+    const line = lines.find((l) => l.startsWith(`a=${name}:`));
+    return line ? line.slice(name.length + 3) : null;
+  };
+  const ufrag = attr('ice-ufrag');
+  const pwd = attr('ice-pwd');
+  if (!ufrag || !pwd || !isAsciiToken(ufrag) || !isAsciiToken(pwd)) return null;
+  const fingerprintText = attr('fingerprint');
+  const fpMatch = fingerprintText
+    ? /^sha-256 ((?:[0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2})$/.exec(fingerprintText.trim())
+    : null;
+  if (!fpMatch) return null;
+  const fingerprint = fpMatch[1].split(':').map((h) => parseInt(h, 16));
+  const setup = attr('setup');
+  if (!setup || !(SETUP_VALUES as readonly string[]).includes(setup)) return null;
+  const mid = attr('mid') ?? '0';
+  if (!isAsciiToken(mid)) return null;
+  const sctpPortText = attr('sctp-port');
+  const sctpPort = sctpPortText === null ? 5000 : Number(sctpPortText);
+  if (!Number.isInteger(sctpPort) || sctpPort < 1 || sctpPort > 65535) return null;
+  const maxText = attr('max-message-size');
+  const maxMessageSize = maxText === null ? 0 : Number(maxText);
+  if (!Number.isInteger(maxMessageSize) || maxMessageSize < 0) return null;
+
+  const candidates: PackedCandidate[] = [];
+  const seen = new Set<string>();
+  for (const line of lines) {
+    if (!line.startsWith('a=candidate:')) continue;
+    const tokens = line.slice('a=candidate:'.length).trim().split(/\s+/);
+    if (tokens.length < 8) return null;
+    const [foundation, componentText, protocolText, priorityText, address, portText] = tokens;
+    if (tokens[6] !== 'typ') return null;
+    const component = Number(componentText);
+    if (!Number.isInteger(component) || component < 1) return null;
+    if (component !== 1) continue; // rtcp用候補はDataChannelに不要
+    const protocol = protocolText.toLowerCase();
+    if (protocol !== 'udp' && protocol !== 'tcp') return null;
+    if (!isAsciiToken(foundation)) return null;
+    const priority = Number(priorityText);
+    if (!Number.isInteger(priority) || priority < 0 || priority > 0xffffffff) return null;
+    const port = Number(portText);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    const type = tokens[7].toLowerCase();
+    if (!(CANDIDATE_TYPES as readonly string[]).includes(type)) return null;
+    let tcpType: PackedCandidate['tcpType'] = null;
+    for (let i = 8; i + 1 < tokens.length; i += 2) {
+      if (tokens[i] === 'tcptype') {
+        const value = tokens[i + 1].toLowerCase();
+        if (!(TCP_TYPES as readonly string[]).includes(value)) return null;
+        tcpType = value as PackedCandidate['tcpType'];
+      }
+      // raddr/rport/generation/network-id等の拡張は落とす（接続判定に不要）
+    }
+    if (protocol === 'tcp' && tcpType === null) return null;
+    const addr = parseCandidateAddress(address);
+    if (!addr) return null;
+    const candidate: PackedCandidate = {
+      foundation, protocol, priority, ...addr, port,
+      type: type as PackedCandidate['type'], tcpType,
+    };
+    const key = JSON.stringify(candidate);
+    if (seen.has(key)) continue; // 完全重複だけ除去（経路は落とさない）
+    seen.add(key);
+    candidates.push(candidate);
+  }
+  if (candidates.length === 0 || candidates.length > 255) return null;
+  return {
+    ufrag, pwd, mid, fingerprint,
+    setup: setup as PackedSignal['setup'], sctpPort, maxMessageSize, candidates,
+  };
+}
+
+/** 抽出項目からテンプレートSDPを再構成する（定型行はChrome生成形式に倣う） */
+export function buildSdpFromPacked(packed: PackedSignal): string {
+  const fingerprint = packed.fingerprint
+    .map((b) => b.toString(16).toUpperCase().padStart(2, '0')).join(':');
+  const lines = [
+    'v=0',
+    'o=- 0 2 IN IP4 127.0.0.1',
+    's=-',
+    't=0 0',
+    `a=group:BUNDLE ${packed.mid}`,
+    'a=msid-semantic: WMS',
+    'm=application 9 UDP/DTLS/SCTP webrtc-datachannel',
+    'c=IN IP4 0.0.0.0',
+    `a=ice-ufrag:${packed.ufrag}`,
+    `a=ice-pwd:${packed.pwd}`,
+    'a=ice-options:trickle',
+    `a=fingerprint:sha-256 ${fingerprint}`,
+    `a=setup:${packed.setup}`,
+    `a=mid:${packed.mid}`,
+    `a=sctp-port:${packed.sctpPort}`,
+  ];
+  if (packed.maxMessageSize > 0) lines.push(`a=max-message-size:${packed.maxMessageSize}`);
+  for (const c of packed.candidates) {
+    lines.push(
+      `a=candidate:${c.foundation} 1 ${c.protocol} ${c.priority} ` +
+      `${formatCandidateAddress(c)} ${c.port} typ ${c.type}` +
+      (c.protocol === 'tcp' && c.tcpType ? ` tcptype ${c.tcpType}` : ''),
+    );
+  }
+  lines.push('a=end-of-candidates');
+  return lines.join('\r\n') + '\r\n';
+}
+
+function packSignalV2(payload: SignalPayload): Uint8Array | null {
+  const packed = extractPackedSignal(payload.sdp);
+  if (!packed) return null;
+  const bytes: number[] = [];
+  const pushStr = (text: string) => {
+    bytes.push(text.length);
+    for (let i = 0; i < text.length; i += 1) bytes.push(text.charCodeAt(i));
+  };
+  const pushU16 = (n: number) => { bytes.push(n >> 8, n & 0xff); };
+  const pushU32 = (n: number) => {
+    bytes.push((n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff);
+  };
+  const pushVarint = (n: number) => {
+    let rest = n;
+    do {
+      let byte = rest % 128;
+      rest = Math.floor(rest / 128);
+      if (rest > 0) byte |= 0x80;
+      bytes.push(byte);
+    } while (rest > 0);
+  };
+  // ヘッダ: kind/edition有無・値/hostGuest有無・値/setup
+  let header = 0;
+  if (payload.kind === 'answer') header |= 0x01;
+  if (payload.edition !== undefined) {
+    header |= 0x04;
+    if (payload.edition === 'comiket') header |= 0x02;
+  }
+  if (payload.hostGuest !== undefined) {
+    header |= 0x08;
+    if (payload.hostGuest) header |= 0x10;
+  }
+  header |= SETUP_VALUES.indexOf(packed.setup) << 5;
+  bytes.push(header);
+  pushStr(packed.ufrag);
+  pushStr(packed.pwd);
+  pushStr(packed.mid);
+  bytes.push(...packed.fingerprint);
+  pushU16(packed.sctpPort);
+  pushVarint(packed.maxMessageSize);
+  bytes.push(packed.candidates.length);
+  for (const c of packed.candidates) {
+    let flags = CANDIDATE_TYPES.indexOf(c.type);
+    if (c.protocol === 'tcp') flags |= 0x04;
+    flags |= c.addrKind << 3;
+    if (c.tcpType) flags |= TCP_TYPES.indexOf(c.tcpType) << 5;
+    bytes.push(flags);
+    pushStr(c.foundation);
+    pushU32(c.priority);
+    if (c.addrKind === 3) pushStr(c.addrText);
+    else bytes.push(...c.addrBytes);
+    pushU16(c.port);
+  }
+  return Uint8Array.from(bytes);
+}
+
+function unpackSignalV2(bytes: Uint8Array): SignalPayload {
+  let pos = 0;
+  const take = (n: number): number[] => {
+    if (pos + n > bytes.length) throw new Error('コードの内容が壊れています');
+    const slice = [...bytes.subarray(pos, pos + n)];
+    pos += n;
+    return slice;
+  };
+  const takeByte = (): number => take(1)[0];
+  const takeStr = (): string => {
+    const len = takeByte();
+    const text = String.fromCharCode(...take(len));
+    if (!isAsciiToken(text)) throw new Error('コードの内容が壊れています');
+    return text;
+  };
+  const takeU16 = (): number => { const [a, b] = take(2); return (a << 8) | b; };
+  const takeU32 = (): number => {
+    const [a, b, c, d] = take(4);
+    return ((a << 24) | (b << 16) | (c << 8) | d) >>> 0;
+  };
+  const takeVarint = (): number => {
+    let value = 0;
+    let shift = 1;
+    for (let i = 0; i < 5; i += 1) {
+      const byte = takeByte();
+      value += (byte & 0x7f) * shift;
+      if (!(byte & 0x80)) return value;
+      shift *= 128;
+    }
+    throw new Error('コードの内容が壊れています');
+  };
+  const header = takeByte();
+  if (header & 0x80) throw new Error('コードの内容が壊れています');
+  const kind = header & 0x01 ? 'answer' : 'offer';
+  const edition: PeerEdition | undefined = header & 0x04
+    ? (header & 0x02 ? 'comiket' : 'local') : undefined;
+  const hostGuest: boolean | undefined = header & 0x08 ? Boolean(header & 0x10) : undefined;
+  const setup = SETUP_VALUES[(header >> 5) & 0x03];
+  const ufrag = takeStr();
+  const pwd = takeStr();
+  const mid = takeStr();
+  const fingerprint = take(32);
+  const sctpPort = takeU16();
+  const maxMessageSize = takeVarint();
+  const candidateCount = takeByte();
+  if (candidateCount === 0) throw new Error('コードの内容が壊れています');
+  const candidates: PackedCandidate[] = [];
+  for (let i = 0; i < candidateCount; i += 1) {
+    const flags = takeByte();
+    if (flags & 0x80) throw new Error('コードの内容が壊れています');
+    const type = CANDIDATE_TYPES[flags & 0x03];
+    const protocol = flags & 0x04 ? 'tcp' : 'udp';
+    const addrKind = ((flags >> 3) & 0x03) as PackedCandidate['addrKind'];
+    const tcpType = protocol === 'tcp' ? TCP_TYPES[(flags >> 5) & 0x03] : null;
+    if (protocol === 'tcp' && tcpType === undefined) {
+      throw new Error('コードの内容が壊れています');
+    }
+    const foundation = takeStr();
+    const priority = takeU32();
+    let addrBytes: number[] = [];
+    let addrText = '';
+    if (addrKind === 0) addrBytes = take(4);
+    else if (addrKind === 1 || addrKind === 2) addrBytes = take(16);
+    else addrText = takeStr();
+    const port = takeU16();
+    candidates.push({
+      foundation, protocol, priority, addrKind, addrBytes, addrText, port,
+      type, tcpType: tcpType ?? null,
+    });
+  }
+  if (pos !== bytes.length) throw new Error('コードの内容が壊れています');
+  const payload: SignalPayload = {
+    v: 1, kind,
+    sdp: buildSdpFromPacked({
+      ufrag, pwd, mid, fingerprint, setup, sctpPort, maxMessageSize, candidates,
+    }),
+  };
+  if (edition !== undefined) payload.edition = edition;
+  if (hostGuest !== undefined) payload.hostGuest = hostGuest;
+  return payload;
+}
+
+export async function encodeSignal(payload: SignalPayload): Promise<string> {
+  // v2短縮形式で発行し、抽出できないSDPだけ旧v1形式にフォールバックする
+  const packed = packSignalV2(payload);
+  if (packed) return CODE_PREFIX_V2 + bytesToBase64Url(packed);
+  const raw = new TextEncoder().encode(JSON.stringify(payload));
+  const gz = await gzip(raw);
+  // 'g'=gzip圧縮、'r'=無圧縮（CompressionStreamが無い環境向け）
+  return CODE_PREFIX + (gz ? `g${bytesToBase64Url(gz)}` : `r${bytesToBase64Url(raw)}`);
+}
 export async function decodeSignal(code: string): Promise<SignalPayload> {
   const text = code.trim().replace(/\s+/g, '');
+  if (text.startsWith(CODE_PREFIX_V2)) {
+    return unpackSignalV2(base64UrlToBytes(text.slice(CODE_PREFIX_V2.length)));
+  }
   if (!text.startsWith(CODE_PREFIX)) throw new Error('コードの形式が違います');
   const body = text.slice(CODE_PREFIX.length);
   const kind = body[0];
@@ -330,7 +733,7 @@ export async function hostCreateOfferCode(): Promise<string> {
   channel.onopen = () => {
     peer.lastSeen = Date.now();
     if (peer.rejectMessage) {
-      // 逆接続（コミケ版子機）: 理由を返してから切断する
+      // 逆接続（親機専用の相手が子機）: 理由を返してから切断する
       sendRaw(channel, JSON.stringify({ t: 'reject', message: peer.rejectMessage }));
       setState({ error: peer.rejectMessage });
       setTimeout(() => closeHostPeer(id, false), 300);
@@ -452,7 +855,7 @@ export async function childJoinWithOfferCode(code: string): Promise<string> {
   if (state.role === 'server-child') throw new Error('サーバー方式で接続中です。先に切断してください');
   const payload = await decodeSignal(code);
   if (payload.kind !== 'offer') throw new Error('接続コードではありません（親機のコードを貼ってください）');
-  // 親機の版（コミケ版親機／ローカル版親機／旧コードはローカル版扱い）
+  // 親機の版（親機専用の相手／ローカル版親機／旧コードはローカル版扱い）
   const hostEdition: PeerEdition = payload.edition ?? 'local';
   const hostGuest = payload.hostGuest === true;
   disconnectChild('');
@@ -463,7 +866,7 @@ export async function childJoinWithOfferCode(code: string): Promise<string> {
     childChannel = e.channel;
     childChannel.onopen = () => {
       childLastSeen = Date.now();
-      setState({ role: 'child', peerCount: 1, hostEdition, hostGuest, status: hostEdition === 'comiket' ? 'コミケ版親機に接続しました' : '親機に接続しました', error: '', disconnectNotice: '', disconnectKind: '' });
+      setState({ role: 'child', peerCount: 1, hostEdition, hostGuest, status: '親機に接続しました', error: '', disconnectNotice: '', disconnectKind: '' });
       setOpSender((op) => {
         if (childChannel) sendRaw(childChannel, JSON.stringify({ t: 'op', op }));
       });

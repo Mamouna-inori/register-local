@@ -105,7 +105,7 @@ describe('aggregate', () => {
       .toEqual(['Azusa', 'まもうな']);
   });
 
-  it('ユーザー別頒布物売上は受取人の分だけを数え、取消会計を除く', () => {
+  it('ユーザー別商品売上は受取人の分だけを数え、取消会計を除く', () => {
     const entries: LedgerEntry[] = [
       entry({
         id: '1', type: 'sale',
@@ -159,7 +159,7 @@ describe('aggregate', () => {
 
 describe('モード間受け渡し（transfer）とモード間分離', () => {
   const branchUsers = ['ミチザワ', 'P'];
-  // 共有カタログの頒布物（統括部・関西支部で同一レコード）
+  // 共有カタログの商品（統括部・関西支部で同一レコード）
   const sharedItem: Item = {
     id: 'shared-1', name: '矢切新刊', price: 1000, stock: 30, recipient: 'ミチザワ',
     updatedAt: 0, updatedBy: 'ミチザワ',
@@ -237,7 +237,7 @@ describe('モード間受け渡し（transfer）とモード間分離', () => {
   });
 
   it('他モードのユーザーが受取人の売上も集計・精算に出る', () => {
-    // 関西支部で、受取人が統括部の P の頒布物が売れた
+    // 関西支部で、受取人が統括部の P の商品が売れた
     const entries: LedgerEntry[] = [
       entry({
         id: 'k1', type: 'sale', actor: 'ミチザワ',
@@ -276,7 +276,7 @@ describe('モード間受け渡し（transfer）とモード間分離', () => {
     expect(yakiri.drawerTotal).toBe(0);
   });
 
-  it('委託頒布: 統括部で売れたまもうな受取の売上は本人の配分・出金可能額・精算に出る', () => {
+  it('委託販売: 統括部で売れたまもうな受取の売上は本人の配分・出金可能額・精算に出る', () => {
     const yakiriUsers = ['ミチザワ', 'P', 'ひかみな', 'レイラー', 'まもうな', 'Azusa', '方向幕量産者'];
     const entries: LedgerEntry[] = [
       entry({
@@ -408,7 +408,7 @@ describe('settlementProgress（精算支払いの進捗）', () => {
   });
 });
 
-describe('セット頒布物', () => {
+describe('セット商品', () => {
   const book: Item = {
     id: 'book', name: '新刊', price: 1000, stock: 10,
     recipient: 'まもうな', updatedAt: 0, updatedBy: 'まもうな',
@@ -482,7 +482,7 @@ describe('セット頒布物', () => {
     expect(
       agg.users['まもうな'].allocation + agg.users['Azusa'].allocation,
     ).toBe(agg.drawerTotal);
-    // ユーザー別頒布物売上は自分の按分だけ
+    // ユーザー別商品売上は自分の按分だけ
     expect(userItemSales(agg, 'Azusa')).toEqual([
       {
         itemId: 'set', name: '新刊＋ステッカーセット',

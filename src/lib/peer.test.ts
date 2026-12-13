@@ -45,7 +45,6 @@ describe('シグナリングコード符号化', () => {
     expect(stripped).not.toContain('extmap');
     expect(stripped).not.toContain('msid-semantic');
     expect(stripped).not.toContain('ice-options');
-    expect(stripped).not.toContain('max-message-size');
     for (const keep of ['v=0', 'm=application', 'a=ice-ufrag:abcd',
       'a=fingerprint:sha-256 AA:BB', 'a=setup:actpass', 'a=sctp-port:5000',
       'a=candidate:1 1 udp']) {
@@ -53,7 +52,7 @@ describe('シグナリングコード符号化', () => {
     }
     expect(stripped.length).toBeLessThan(sdp.length);
   });
-  it('版識別（edition）が往復し、コミケ版子機の逆接続だけ弾く', async () => {
+  it('版識別（edition）が往復し、親機専用の相手の逆接続だけ弾く', async () => {
     const comiketOffer = await decodeSignal(
       await encodeSignal({ v: 1, kind: 'offer', sdp: 'v=0', edition: 'comiket' }));
     expect(comiketOffer.edition).toBe('comiket');
@@ -62,11 +61,143 @@ describe('シグナリングコード符号化', () => {
     expect(answerRejection(localAnswer)).toBeNull();
     const comiketAnswer = await decodeSignal(
       await encodeSignal({ v: 1, kind: 'answer', sdp: 'v=0', edition: 'comiket' }));
-    expect(answerRejection(comiketAnswer)).toContain('コミケ版は子機になれません');
+    expect(answerRejection(comiketAnswer)).toContain('この相手は子機になれません');
     // 版識別の無い旧ローカル版コードは従来通り受け付ける
     const legacy = await decodeSignal(await encodeSignal({ v: 1, kind: 'answer', sdp: 'v=0' }));
     expect(legacy.edition).toBeUndefined();
     expect(answerRejection(legacy)).toBeNull();
+  });
+  // Chrome生成形式に倣った実SDPサンプル（DataChannelのみ）
+  const chromeSdp = (candidates: string[], setup = 'actpass') => [
+    'v=0',
+    'o=- 4611731400430051336 2 IN IP4 127.0.0.1',
+    's=-',
+    't=0 0',
+    'a=group:BUNDLE 0',
+    'a=extmap-allow-mixed',
+    'a=msid-semantic: WMS',
+    'm=application 9 UDP/DTLS/SCTP webrtc-datachannel',
+    'c=IN IP4 0.0.0.0',
+    'a=ice-ufrag:AbC1',
+    'a=ice-pwd:abcdefghijklmnopqrstuv',
+    'a=ice-options:trickle',
+    'a=fingerprint:sha-256 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:' +
+      '00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF',
+    `a=setup:${setup}`,
+    'a=mid:0',
+    'a=sctp-port:5000',
+    'a=max-message-size:262144',
+    ...candidates,
+    'a=end-of-candidates',
+    '',
+  ].join('\r\n');
+  const hostV4 = 'a=candidate:1 1 udp 2113937151 192.168.1.10 51234 typ host generation 0 network-id 1';
+  const hostMdns = 'a=candidate:842163049 1 udp 1677729535 ' +
+    '1234abcd-1234-4abc-8def-1234567890ab.local 51235 typ host generation 0 network-id 1';
+  const hostTcp = 'a=candidate:842163050 1 tcp 1518280447 ' +
+    '1234abcd-1234-4abc-8def-1234567890ab.local 9 typ host tcptype passive generation 0 network-id 1';
+  const srflx = 'a=candidate:2 1 udp 1677729535 203.0.113.5 51236 typ srflx ' +
+    'raddr 192.168.1.10 rport 51234 generation 0 network-id 1';
+  const hostV6 = 'a=candidate:3 1 udp 2113937151 2401:db8:0:0:0:0:0:1 51237 typ host generation 0 network-id 2';
+
+  it('v2短縮コード: 実SDPの必須項目が往復し、定型行は再構成される', async () => {
+    const sdp = chromeSdp([hostMdns, hostTcp, hostV4, srflx, hostV6]);
+    const code = await encodeSignal(
+      { v: 1, kind: 'offer', sdp: stripSdp(sdp), edition: 'local', hostGuest: true });
+    expect(code.startsWith('TIMS2.')).toBe(true);
+    const decoded = await decodeSignal(code);
+    expect(decoded.kind).toBe('offer');
+    expect(decoded.edition).toBe('local');
+    expect(decoded.hostGuest).toBe(true);
+    for (const line of [
+      'm=application 9 UDP/DTLS/SCTP webrtc-datachannel',
+      'a=ice-ufrag:AbC1',
+      'a=ice-pwd:abcdefghijklmnopqrstuv',
+      'a=fingerprint:sha-256 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:' +
+        '00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF',
+      'a=setup:actpass',
+      'a=mid:0',
+      'a=sctp-port:5000',
+      'a=max-message-size:262144',
+      'a=candidate:842163049 1 udp 1677729535 ' +
+        '1234abcd-1234-4abc-8def-1234567890ab.local 51235 typ host',
+      'a=candidate:842163050 1 tcp 1518280447 ' +
+        '1234abcd-1234-4abc-8def-1234567890ab.local 9 typ host tcptype passive',
+      'a=candidate:1 1 udp 2113937151 192.168.1.10 51234 typ host',
+      // srflxのraddr/rportは落とす（接続判定に不要）
+      'a=candidate:2 1 udp 1677729535 203.0.113.5 51236 typ srflx',
+      'a=candidate:3 1 udp 2113937151 2401:db8::1 51237 typ host',
+    ]) {
+      expect(decoded.sdp).toContain(line);
+    }
+    expect(decoded.sdp).not.toContain('raddr');
+    // answer（setup:active）も往復する
+    const answer = await decodeSignal(await encodeSignal({
+      v: 1, kind: 'answer', sdp: stripSdp(chromeSdp([hostV4], 'active')), edition: 'local',
+    }));
+    expect(answer.kind).toBe('answer');
+    expect(answer.sdp).toContain('a=setup:active');
+  });
+  it('v2短縮コード: 候補数別のコード長（旧450〜1000文字から大幅短縮）', async () => {
+    const lengths: Record<string, number> = {};
+    const cases: Record<string, string[]> = {
+      'host1': [hostV4],
+      'host+srflx': [hostV4, srflx],
+      'mdns+tcp+srflx': [hostMdns, hostTcp, srflx],
+      '5候補': [hostMdns, hostTcp, hostV4, srflx, hostV6],
+    };
+    for (const [name, candidates] of Object.entries(cases)) {
+      const code = await encodeSignal({
+        v: 1, kind: 'offer', sdp: stripSdp(chromeSdp(candidates)), edition: 'local',
+      });
+      expect(code.startsWith('TIMS2.')).toBe(true);
+      lengths[name] = code.length;
+    }
+    // 実測値（2026-12-13）: host1=116, host+srflx=133,
+    // mdns+tcp+srflx=203, 5候補=254。余裕を持たせた上限で固定する
+    expect(lengths['host1']).toBeLessThanOrEqual(120);
+    expect(lengths['host+srflx']).toBeLessThanOrEqual(140);
+    expect(lengths['mdns+tcp+srflx']).toBeLessThanOrEqual(210);
+    expect(lengths['5候補']).toBeLessThanOrEqual(260);
+  });
+  it('v2短縮コード: 重複候補とcomponent 2は落とし、経路は保持する', async () => {
+    const rtcp = 'a=candidate:1 2 udp 2113937150 192.168.1.10 51238 typ host generation 0';
+    const decoded = await decodeSignal(await encodeSignal({
+      v: 1, kind: 'offer',
+      sdp: stripSdp(chromeSdp([hostV4, hostV4, rtcp, srflx])), edition: 'local',
+    }));
+    expect(decoded.sdp.match(/a=candidate:/g)).toHaveLength(2);
+    expect(decoded.sdp).toContain('typ srflx');
+  });
+  it('旧v1コード（gzip/無圧縮とも）が読める', async () => {
+    const payload = { v: 1, kind: 'offer', sdp: 'v=0\r\n', edition: 'local', hostGuest: false };
+    const raw = new TextEncoder().encode(JSON.stringify(payload));
+    const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes))
+      .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    expect(await decodeSignal(`TIMS1.r${b64url(raw)}`)).toEqual(payload);
+    const gzStream = new Blob([raw as BlobPart]).stream()
+      .pipeThrough(new CompressionStream('gzip'));
+    const gz = new Uint8Array(await new Response(gzStream).arrayBuffer());
+    expect(await decodeSignal(`TIMS1.g${b64url(gz)}`)).toEqual(payload);
+  });
+  it('抽出できないSDPはv1形式で発行する（フォールバック）', async () => {
+    // sha-256以外のfingerprint
+    const sha384 = chromeSdp([hostV4]).replace('sha-256', 'sha-384');
+    const code1 = await encodeSignal({ v: 1, kind: 'offer', sdp: sha384, edition: 'local' });
+    expect(code1.startsWith('TIMS1.')).toBe(true);
+    expect((await decodeSignal(code1)).sdp).toBe(sha384);
+    // 候補なし
+    const noCandidates = chromeSdp([]);
+    const code2 = await encodeSignal({ v: 1, kind: 'offer', sdp: noCandidates });
+    expect(code2.startsWith('TIMS1.')).toBe(true);
+    expect((await decodeSignal(code2)).sdp).toBe(noCandidates);
+  });
+  it('壊れたv2コードはエラー', async () => {
+    const code = await encodeSignal({
+      v: 1, kind: 'offer', sdp: stripSdp(chromeSdp([hostV4])), edition: 'local',
+    });
+    await expect(decodeSignal(code.slice(0, -4))).rejects.toThrow();
+    await expect(decodeSignal('TIMS2.!!!!')).rejects.toThrow();
   });
   it('形式違いはエラー', async () => {
     await expect(decodeSignal('hello')).rejects.toThrow();
