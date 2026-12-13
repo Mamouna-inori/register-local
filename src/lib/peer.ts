@@ -4,7 +4,12 @@ import {
 } from './store';
 
 /**
- * 端末連携（ローカル版のみ）: 複数端末の親子連携。
+ * 端末連携: 複数端末の親子連携。
+ *
+ * 版の組み合わせ（2026-12-13）: コミケ版（元版・Firebase）は親機専用で、
+ * ローカル版（TIMSレジ）が子機になる組み合わせを許可する。逆（ローカル版
+ * 親機＋コミケ版子機）は不可で、接続コードの版識別（edition）で検知して
+ * エラーメッセージで弾く（元版側には子機UI自体が無い二重防御）。
  *
  * 方式A WebRTC手動ペアリング: サーバー不要。親機が接続コード（SDP offer）を
  *   出し、子機が応答コード（SDP answer）を返す往復で直接つながる。
@@ -36,9 +41,11 @@ export interface PeerState {
   disconnectKind: '' | 'child' | 'server' | 'host';
   /** サーバー方式で通信断・自動再接続中か（告知を閉じても下部表示に残す） */
   serverOutage: boolean;
+  /** 子機接続中の親機の版（'comiket'=コミケ版親機。モード追加不可等の判定用） */
+  hostEdition: '' | PeerEdition;
 }
 
-let state: PeerState = { role: 'none', peerCount: 0, pendingCount: 0, status: '', error: '', disconnectNotice: '', disconnectSeq: 0, disconnectKind: '', serverOutage: false };
+let state: PeerState = { role: 'none', peerCount: 0, pendingCount: 0, status: '', error: '', disconnectNotice: '', disconnectSeq: 0, disconnectKind: '', serverOutage: false, hostEdition: '' };
 const listeners = new Set<() => void>();
 export function getPeerState(): PeerState { return state; }
 export function subscribePeer(l: () => void): () => void {
@@ -65,7 +72,26 @@ export function clearDisconnectNotice() {
 
 // ---- シグナリングコードの符号化（SDPをgzip圧縮＋base64url） ----
 const CODE_PREFIX = 'TIMS1.';
-export interface SignalPayload { v: 1; kind: 'offer' | 'answer'; sdp: string }
+/** 版識別: 'comiket'=コミケ版（元版・親機専用）／'local'=ローカル版（TIMSレジ） */
+export type PeerEdition = 'comiket' | 'local';
+export const THIS_EDITION: PeerEdition = 'local';
+export interface SignalPayload {
+  v: 1; kind: 'offer' | 'answer'; sdp: string;
+  /** 発行元の版。旧版コードには無い（ローカル版として扱う） */
+  edition?: PeerEdition;
+}
+/**
+ * 応答コードを受け付けてよいか判定する。コミケ版は親機専用のため、
+ * コミケ版からの応答（＝コミケ版を子機にする逆接続）はエラーメッセージで
+ * 弾く。版識別の無い旧ローカル版コードは従来通り受け付ける。
+ */
+export function answerRejection(payload: SignalPayload): string | null {
+  if (payload.edition === 'comiket') {
+    return 'コミケ版は子機になれません（コミケ版は親機専用です）。' +
+      'コミケ版を親機、ローカル版（TIMSレジ）を子機にして接続してください';
+  }
+  return null;
+}
 
 function bytesToBase64Url(bytes: Uint8Array): string {
   let bin = '';
@@ -123,7 +149,8 @@ export async function decodeSignal(code: string): Promise<SignalPayload> {
   else if (kind !== 'r') throw new Error('コードの形式が違います');
   const parsed = JSON.parse(new TextDecoder().decode(bytes)) as SignalPayload;
   if (parsed.v !== 1 || (parsed.kind !== 'offer' && parsed.kind !== 'answer') ||
-      typeof parsed.sdp !== 'string') {
+      typeof parsed.sdp !== 'string' ||
+      (parsed.edition !== undefined && parsed.edition !== 'comiket' && parsed.edition !== 'local')) {
     throw new Error('コードの内容が壊れています');
   }
   return parsed;
@@ -186,6 +213,8 @@ interface HostPeer {
   channel: RTCDataChannel | null;
   connected: boolean;
   lastSeen: number;
+  /** 版の組み合わせ不可で拒否する子機（接続直後に理由を返して切断する） */
+  rejectMessage?: string;
 }
 const hostPeers = new Map<string, HostPeer>();
 let childPc: RTCPeerConnection | null = null;
@@ -195,6 +224,7 @@ let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let broadcastTimer: ReturnType<typeof setTimeout> | null = null;
 let unsubscribeStore: (() => void) | null = null;
 let msgSeq = 0;
+let opQueue: Promise<void> = Promise.resolve();
 
 function sendRaw(channel: RTCDataChannel, text: string) {
   if (channel.readyState !== 'open') return;
@@ -279,10 +309,18 @@ export async function hostCreateOfferCode(): Promise<string> {
   hostPeers.set(id, peer);
   const reassembler = new ChunkReassembler();
   channel.onopen = () => {
-    peer.connected = true;
     peer.lastSeen = Date.now();
+    if (peer.rejectMessage) {
+      // 逆接続（コミケ版子機）: 理由を返してから切断する
+      sendRaw(channel, JSON.stringify({ t: 'reject', message: peer.rejectMessage }));
+      setState({ error: peer.rejectMessage });
+      setTimeout(() => closeHostPeer(id, false), 300);
+      return;
+    }
+    peer.connected = true;
     refreshHostState();
     setState({ status: '子機が接続しました', error: '', disconnectNotice: '', disconnectKind: '' });
+    sendRaw(channel, JSON.stringify({ t: 'hello', edition: THIS_EDITION, role: 'host' }));
     void broadcastSnapshot();
   };
   channel.onclose = () => closeHostPeer(id, true);
@@ -304,7 +342,7 @@ export async function hostCreateOfferCode(): Promise<string> {
   await pc.setLocalDescription(offer);
   await waitForIceGathering(pc);
   const sdp = pc.localDescription?.sdp ?? offer.sdp ?? '';
-  return encodeSignal({ v: 1, kind: 'offer', sdp: stripSdp(sdp) });
+  return encodeSignal({ v: 1, kind: 'offer', sdp: stripSdp(sdp), edition: THIS_EDITION });
 }
 
 async function handleHostMessage(peer: HostPeer, text: string) {
@@ -316,13 +354,23 @@ async function handleHostMessage(peer: HostPeer, text: string) {
   }
   if (msg.t === 'op' && msg.op) {
     // 親機が直列適用し、store変更通知で全子機へ配信される
+    // （改名等の非同期操作が並行に走らないようキューで直列化）
+    opQueue = opQueue.then(async () => {
     try {
-      await applyRemoteOp(msg.op);
-    } catch {
-      setState({ error: '子機の操作を適用できませんでした。子機側で再ペアリングしてください' });
+      await applyRemoteOp(msg.op!);
+    } catch (e) {
+      const message = e instanceof Error && e.message
+        ? e.message
+        : '子機の操作を適用できませんでした。子機側で再ペアリングしてください';
+      setState({ error: message });
+      // 子機にも理由を返し、楽観適用を最新スナップショットで戻す
+      if (peer.channel) sendRaw(peer.channel, JSON.stringify({ t: 'op-error', message }));
+      scheduleBroadcast();
       return;
     }
     scheduleBroadcast();
+    });
+    await opQueue;
   }
 }
 
@@ -332,6 +380,12 @@ export async function hostAcceptAnswerCode(code: string): Promise<void> {
   if (payload.kind !== 'answer') throw new Error('応答コードではありません（子機のコードを貼ってください）');
   const peer = [...hostPeers.values()].find((p) => !p.connected);
   if (!peer) throw new Error('接続待ちの枠がありません。先に接続コードを発行してください');
+  const rejection = answerRejection(payload);
+  if (rejection) {
+    // 逆接続は接続直後に理由を返して切断する（親機画面にもエラー表示）
+    peer.rejectMessage = rejection;
+    setState({ error: rejection });
+  }
   await peer.pc.setRemoteDescription({ type: 'answer', sdp: payload.sdp });
   setState({ status: '接続中…（つながらない場合は回線を確認してください）', error: '' });
   // 一定時間つながらなければ案内を出す
@@ -379,6 +433,8 @@ export async function childJoinWithOfferCode(code: string): Promise<string> {
   if (state.role === 'server-child') throw new Error('サーバー方式で接続中です。先に切断してください');
   const payload = await decodeSignal(code);
   if (payload.kind !== 'offer') throw new Error('接続コードではありません（親機のコードを貼ってください）');
+  // 親機の版（コミケ版親機／ローカル版親機／旧コードはローカル版扱い）
+  const hostEdition: PeerEdition = payload.edition ?? 'local';
   disconnectChild('');
   const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
   childPc = pc;
@@ -387,7 +443,7 @@ export async function childJoinWithOfferCode(code: string): Promise<string> {
     childChannel = e.channel;
     childChannel.onopen = () => {
       childLastSeen = Date.now();
-      setState({ role: 'child', peerCount: 1, status: '親機に接続しました', error: '', disconnectNotice: '', disconnectKind: '' });
+      setState({ role: 'child', peerCount: 1, hostEdition, status: hostEdition === 'comiket' ? 'コミケ版親機に接続しました' : '親機に接続しました', error: '', disconnectNotice: '', disconnectKind: '' });
       setOpSender((op) => {
         if (childChannel) sendRaw(childChannel, JSON.stringify({ t: 'op', op }));
       });
@@ -424,12 +480,25 @@ export async function childJoinWithOfferCode(code: string): Promise<string> {
       });
     }
   }, 15000);
-  return encodeSignal({ v: 1, kind: 'answer', sdp: stripSdp(pc.localDescription?.sdp ?? answer.sdp ?? '') });
+  return encodeSignal({ v: 1, kind: 'answer', sdp: stripSdp(pc.localDescription?.sdp ?? answer.sdp ?? ''), edition: THIS_EDITION });
 }
 
 async function handleChildMessage(text: string) {
-  let msg: { t?: string; gz?: string; db?: unknown };
+  let msg: { t?: string; gz?: string; db?: unknown; message?: string; edition?: PeerEdition };
   try { msg = JSON.parse(text); } catch { return; }
+  if (msg.t === 'hello' && (msg.edition === 'comiket' || msg.edition === 'local')) {
+    setState({ hostEdition: msg.edition });
+    return;
+  }
+  if (msg.t === 'reject') {
+    // 親機に版の組み合わせで弾かれた（理由を全画面で表示する）
+    disconnectChild(msg.message || '親機に接続を拒否されました', true);
+    return;
+  }
+  if (msg.t === 'op-error') {
+    setState({ error: msg.message || '操作を親機に適用できませんでした', status: msg.message || '' });
+    return;
+  }
   if (msg.t === 'snapshot') {
     try {
       const ok = await applySnapshotMessage(msg);
@@ -449,7 +518,7 @@ export function disconnectChild(message: string, unexpected = false) {
   childPc = null;
   if (state.role === 'child') setRemoteDb(null);
   if (state.role === 'child' || message) {
-    setState({ role: 'none', peerCount: 0, pendingCount: 0, status: message, error: '' });
+    setState({ role: 'none', peerCount: 0, pendingCount: 0, hostEdition: '', status: message, error: '' });
   }
   if (unexpected && message) announceDisconnect(message, 'child');
   stopHeartbeatIfIdle();

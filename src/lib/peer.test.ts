@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
-  ChunkReassembler, chunkMessage, decodeSignal, encodeSignal, stripSdp,
+  ChunkReassembler, answerRejection, chunkMessage, decodeSignal, encodeSignal, stripSdp,
 } from './peer';
 
 // storeはlocalStorageを使うため、動的import前にスタブを用意する
@@ -52,6 +52,21 @@ describe('シグナリングコード符号化', () => {
       expect(stripped).toContain(keep);
     }
     expect(stripped.length).toBeLessThan(sdp.length);
+  });
+  it('版識別（edition）が往復し、コミケ版子機の逆接続だけ弾く', async () => {
+    const comiketOffer = await decodeSignal(
+      await encodeSignal({ v: 1, kind: 'offer', sdp: 'v=0', edition: 'comiket' }));
+    expect(comiketOffer.edition).toBe('comiket');
+    const localAnswer = await decodeSignal(
+      await encodeSignal({ v: 1, kind: 'answer', sdp: 'v=0', edition: 'local' }));
+    expect(answerRejection(localAnswer)).toBeNull();
+    const comiketAnswer = await decodeSignal(
+      await encodeSignal({ v: 1, kind: 'answer', sdp: 'v=0', edition: 'comiket' }));
+    expect(answerRejection(comiketAnswer)).toContain('コミケ版は子機になれません');
+    // 版識別の無い旧ローカル版コードは従来通り受け付ける
+    const legacy = await decodeSignal(await encodeSignal({ v: 1, kind: 'answer', sdp: 'v=0' }));
+    expect(legacy.edition).toBeUndefined();
+    expect(answerRejection(legacy)).toBeNull();
   });
   it('形式違いはエラー', async () => {
     await expect(decodeSignal('hello')).rejects.toThrow();

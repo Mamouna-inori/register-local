@@ -2666,7 +2666,7 @@ function PeerScreen(props: { origin: PeerOrigin; onClose: () => void; onNotice: 
 
   const roleLabel = peer.role === 'host'
     ? `親機（子機${peer.peerCount}台接続中${peer.pendingCount ? `・接続待ち${peer.pendingCount}枠` : ''}）`
-    : peer.role === 'child' ? '子機（親機に接続中）'
+    : peer.role === 'child' ? (peer.hostEdition === 'comiket' ? '子機（コミケ版親機に接続中）' : '子機（親機に接続中）')
     : peer.role === 'server-child' ? '子機（親機サーバーに接続中）'
     : '未接続（この端末のデータ）';
   const title = view === 'host' ? '端末連携 親機'
@@ -3106,6 +3106,7 @@ function PeerScreen(props: { origin: PeerOrigin; onClose: () => void; onNotice: 
   // ---------- 設定方法（話題別） ----------
   const guideRows: Record<GuideTopic, [string, string][]> = {
     host: [
+      ['コミケ版との関係', 'コミケ版を子機にはできない（コミケ版は親機専用）。コミケ版のデータを使う場合はコミケ版を親機、このローカル版を子機にする'],
       ['1', '「WebRTC 親機」を選び、接続コードを発行する（子機1台につき1つ）'],
       ['2', '接続コードのQRを子機で読み取る（またはコピーしてメッセージ等で送る）'],
       ['3', '子機の応答コードQRを読み取る（または貼り付けて「応答コードで接続」）'],
@@ -3113,6 +3114,7 @@ function PeerScreen(props: { origin: PeerOrigin; onClose: () => void; onNotice: 
       ['正のデータ', 'この端末のデータ。子機の書き込みはこの端末で適用され全子機へ配信される'],
     ],
     child: [
+      ['コミケ版親機', 'コミケ版（まくｩｻｧ・矢切入り）を親機にして、このローカル版を子機にできる。書き込みは親機経由でコミケ版へ反映される。逆（ローカル版親機＋コミケ版子機）は不可'],
       ['1', '「WebRTC 子機」を選び、親機の接続コードQRを読み取る（または貼り付ける）'],
       ['2', '応答コードを生成し、QRを親機で読み取ってもらう（またはコピーして送る）'],
       ['3', '親機が受け付けると接続完了し、初期選択へ移る。親機のモードを選んで使う'],
@@ -3766,6 +3768,7 @@ export default function App() {
                   className={modesList.length === 0
                     ? 'tchoice-btn tmode-btn tbtn-set-blink'
                     : 'tchoice-btn tmode-btn'}
+                  disabled={peerState.role === 'child' && peerState.hostEdition === 'comiket'}
                   onClick={() => setModeAddOpen(true)}
                 >
                   ＋ モード追加
@@ -3785,6 +3788,9 @@ export default function App() {
           </Grid>
         {modesList.length === 0 && (
           <ScreenNote>モードがありません。「＋ モード追加」から最初のモードを作成するか、「端末連携」で親機・サーバーのデータを使ってください</ScreenNote>
+        )}
+        {peerState.role === 'child' && peerState.hostEdition === 'comiket' && (
+          <ScreenNote>コミケ版親機に接続中です。コミケ版のモードは固定のため、モード追加はできません。</ScreenNote>
         )}
         <ConfirmGuide verb="選択後" action="次へ" />
         </Box>
@@ -3985,7 +3991,7 @@ export default function App() {
         ? 'レジ金不足　予備金を投入してください'
         : ''
     : '';
-  const noticeIsError = /足りません|できません|エラー/.test(notice) || Boolean(stateError) || Boolean(peerState.disconnectNotice) || peerState.serverOutage;
+  const noticeIsError = /足りません|できません|エラー/.test(notice) || Boolean(stateError) || Boolean(peerState.disconnectNotice) || Boolean(peerState.error) || peerState.serverOutage;
   const storageWarning = getStorageWarning();
   // 10-300形風: 灰色表示行の中に状態ラベル（正常=緑地）
   const syncLabel = peerState.disconnectNotice && peerState.role === 'none'
@@ -3997,7 +4003,7 @@ export default function App() {
         : peerState.role === 'host'
     ? { text: `親機（子機${peerState.peerCount}台）`, cls: 'tmsg-label' }
     : peerState.role === 'child'
-      ? { text: '子機（親機接続中）', cls: 'tmsg-label' }
+      ? { text: peerState.hostEdition === 'comiket' ? '子機（コミケ版親機接続中）' : '子機（親機接続中）', cls: 'tmsg-label' }
       : peerState.role === 'server-child'
         ? { text: '子機（サーバー接続中）', cls: 'tmsg-label' }
         : isDemo
@@ -4056,7 +4062,7 @@ export default function App() {
       </Button>
       <Box className="tmsg-area" role="status" aria-live="polite">
         <Box className={noticeIsError ? 'tmsg-row tmsg-row-error' : 'tmsg-row'}>
-          {peerState.disconnectNotice || (peerState.serverOutage ? peerState.error : '') || notice || stateError}
+          {peerState.disconnectNotice || peerState.error || notice || stateError}
         </Box>
         <Box className="tmsg-row">
           <span className={syncLabel.cls}>{syncLabel.text}</span>
