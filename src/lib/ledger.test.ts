@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   aggregate, allocateSetPrice, buildSaleLine, canAddToCart, maxCartQty,
-  isLowCash, orderUsersSelfFirst, remainingStock, settlementProgress, userItemSales,
+  isLowCash, ledgerToJournalCsv, orderUsersSelfFirst, remainingStock, settlementProgress, userItemSales,
 } from './ledger';
 import { Item, LedgerEntry, normalizeItem } from './types';
 
@@ -701,5 +701,61 @@ describe('isLowCash（レジ金不足判定）', () => {
   });
   it('記録なし（レジ金0）は不足', () => {
     expect(isLowCash(aggregate([], users), true, false)).toBe(true);
+  });
+});
+
+describe('ledgerToJournalCsv（複式簿記CSV）', () => {
+  const entries: LedgerEntry[] = [
+    entry({ id: '1', type: 'reserve', target: 'まもうな', counts: { '1000': 5 } }),
+    entry({
+      id: '2', type: 'sale', actor: 'Azusa',
+      items: [
+        { itemId: 'a', name: '新刊', price: 1000, qty: 2, recipient: 'まもうな',
+          allocations: [{ recipient: 'まもうな', amount: 600 }, { recipient: 'Azusa', amount: 400 }] },
+        { itemId: 'b', name: '無料配布', price: 0, qty: 1, recipient: 'Azusa' },
+      ],
+      total: 2000, received: { '5000': 1 }, change: { '1000': 3 },
+    }),
+    entry({ id: '3', type: 'withdraw', target: 'まもうな', counts: { '1000': 1 }, note: '精算支払い' }),
+    entry({ id: '4', type: 'adjust', target: 'Azusa', deltaCounts: { '100': -2 }, amount: -200, note: '経費支出: 飲み物' }),
+    entry({ id: '5', type: 'adjust', target: 'Azusa', deltaCounts: {}, amount: 100, note: 'お釣り差額（本来100円・実際0円）' }),
+    entry({ id: '6-out', type: 'transfer-out', target: 'まもうな', counts: { '500': 1 }, counterpartEventName: '相手イベント' }),
+    entry({ id: '7', type: 'cancel', cancelsEntryId: '3' }),
+  ];
+  const csv = ledgerToJournalCsv(entries, { modeLabel: 'まく', eventName: 'C109' });
+  const lines = csv.replace(/^\uFEFF/, '').split('\r\n').map((l) => l.split(','));
+
+  it('BOM付きで見出しが複式簿記形式', () => {
+    expect(csv.charCodeAt(0)).toBe(0xfeff);
+    expect(lines[0]).toEqual(['日付', '借方科目', '借方金額', '貸方科目', '貸方金額', '摘要', '相手/ユーザー', 'モード', 'イベント', '操作者', '台帳ID']);
+  });
+  it('借方合計=貸方合計で、各行も一致する', () => {
+    let debit = 0; let credit = 0;
+    for (const r of lines.slice(1)) {
+      expect(Number(r[2])).toBe(Number(r[4]));
+      debit += Number(r[2]); credit += Number(r[4]);
+    }
+    expect(debit).toBe(credit);
+    // 予備金5000+売上2000+精算1000+経費200+差額100+送出500+取消逆仕訳1000
+    expect(debit).toBe(9800);
+  });
+  it('売上は受取人別按分行、無料配布は行なし', () => {
+    const sales = lines.filter((r) => r[3] === '売上高');
+    expect(sales).toHaveLength(2);
+    expect(sales.map((r) => [r[1], r[2], r[5], r[6]])).toEqual([
+      ['現金', '1200', '新刊 ×2', 'まもうな'],
+      ['現金', '800', '新刊 ×2', 'Azusa'],
+    ]);
+  });
+  it('科目対応（預り金・雑費・雑収入・団体間調整・取消逆仕訳）', () => {
+    const byId = (id: string) => lines.filter((r) => r[10] === id);
+    expect(byId('1')[0].slice(1, 5)).toEqual(['現金', '5000', '預り金', '5000']);
+    expect(byId('3')[0].slice(1, 6)).toEqual(['預り金', '1000', '現金', '1000', '精算支払い']);
+    expect(byId('4')[0].slice(1, 5)).toEqual(['雑費', '200', '現金', '200']);
+    expect(byId('5')[0].slice(1, 5)).toEqual(['現金', '100', '雑収入', '100']);
+    expect(byId('6-out')[0].slice(1, 5)).toEqual(['預り金', '500', '現金', '500']);
+    expect(byId('7')[0].slice(1, 6)).toEqual(['現金', '1000', '預り金', '1000', '取消: 精算支払い']);
+    expect(lines[1][7]).toBe('まく');
+    expect(lines[1][8]).toBe('C109');
   });
 });

@@ -31,7 +31,7 @@ import {
 } from './lib/types';
 import { makeChange, makePartialChange, settleAllocation } from './lib/money';
 import {
-  Aggregate, aggregate, buildSaleLine, ledgerToCsv, maxCartQty,
+  Aggregate, aggregate, buildSaleLine, ledgerToJournalCsv, maxCartQty,
   orderUsersSelfFirst, remainingStock, isLowCash, settlementProgress, userItemSales,
 } from './lib/ledger';
 import {
@@ -975,11 +975,13 @@ function QuantityScreen(props: {
             </tbody>
           </table>
         </div>
-        {over && (
-          <Alert severity="error">
-            在庫が足りません（上限{props.maxQty}点）
-          </Alert>
-        )}
+        <div className="tqty-alert-slot">
+          {over && (
+            <Alert severity="error">
+              在庫が足りません（上限{props.maxQty}点）
+            </Alert>
+          )}
+        </div>
         <AmountKeypad
           label="数量"
           unit="点"
@@ -2722,12 +2724,12 @@ export default function App() {
   };
 
   const downloadCsv = () => {
-    const csv = ledgerToCsv(eventData.entries, agg.cancelledIds);
+    const csv = ledgerToJournalCsv(eventData.entries, { modeLabel: mode ? modeLabel(mode) : '', eventName: currentEvent?.name ?? '' });
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `ledger-${currentEvent?.name ?? 'event'}-${currentEvent?.date ?? ''}.csv`;
+    a.download = `journal-${currentEvent?.name ?? 'event'}-${currentEvent?.date ?? ''}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -2747,7 +2749,7 @@ export default function App() {
   // ---------- セットアップ画面 ----------
   const renderSetup = () => (
     <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', width: '100%', px: { xs: 1, md: 2 }, py: 1 }}>
-      {isDemo && <Alert severity="warning" sx={{ mb: 1 }}>デモモード</Alert>}
+      {isDemo && <Alert severity="demo" sx={{ mb: 1 }}>デモモード</Alert>}
       {effectiveStep === 'mode' && (
         <>
         <Box ref={setupModePager.ref} sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
@@ -3114,7 +3116,7 @@ export default function App() {
       <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', width: '100%', maxWidth: 1180, mx: 'auto', px: 1, py: 1 }}>
         {isDemo && (
           <Alert
-            severity="warning"
+            severity="demo"
             sx={{ mb: 1, flexShrink: 0 }}
             action={<Button size="small" onClick={() => { resetDemo(); setCart({}); setNotice('デモデータを初期化しました'); }}>初期化</Button>}
           >
@@ -3429,7 +3431,7 @@ export default function App() {
               <PageNav pager={historyPager} />
               <Box sx={{ flex: 1 }} />
               <Button startIcon={<DownloadIcon />} onClick={downloadCsv} disabled={eventData.entries.length === 0}>
-                CSV
+                複式簿記CSV
               </Button>
             </Box>
           </Stack>

@@ -511,81 +511,154 @@ export function maxCartQty(
   return result;
 }
 
-/** 台帳を CSV 文字列にする */
-export function ledgerToCsv(entries: LedgerEntry[], cancelledIds: Set<string>): string {
+/** 複式簿記CSVの文脈（モード・イベント名は呼び出し側が渡す） */
+export interface JournalContext {
+  modeLabel?: string;
+  eventName?: string;
+}
+
+interface JournalRow {
+  date: string;
+  debitAccount: string;
+  debitAmount: number;
+  creditAccount: string;
+  creditAmount: number;
+  summary: string;
+  partner: string;
+  actor: string;
+  entryId: string;
+}
+
+/**
+ * 台帳を複式簿記形式のCSV文字列にする（UTF-8 BOM付き、会計ソフト取込想定）。
+ * 列: 日付,借方科目,借方金額,貸方科目,貸方金額,摘要,相手/ユーザー,モード,イベント,操作者,台帳ID
+ * 科目対応:
+ * - 売上: 借方 現金 / 貸方 売上高（受取人別按分で1行ずつ、摘要に頒布物名×数量）
+ * - 予備金: 借方 現金 / 貸方 預り金（入れたユーザー）
+ * - 出金・精算支払い: 借方 預り金 / 貸方 現金
+ * - 調整: 増額（現金余剰・お釣り差額の不足分）は借方 現金 / 貸方 雑収入、
+ *   減額（経費支出・現金不足）は借方 雑費 / 貸方 現金、お釣り差額の過渡しは借方 雑損失
+ * - 団体間調整: 送出は借方 預り金 / 貸方 現金、受入は借方 現金 / 貸方 預り金（預り金の振替）
+ * - 取消: 対象仕訳の逆仕訳を取消日で出す（元仕訳も残し、合計は相殺される）
+ * 0円の仕訳（無料配布のみの会計等）は行を出さない。全行で借方金額=貸方金額。
+ */
+export function ledgerToJournalCsv(
+  entries: LedgerEntry[],
+  context: JournalContext = {},
+): string {
   const esc = (v: string | number | undefined) => {
     const s = String(v ?? '');
     return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
-  const countsStr = (c: Counts | undefined) => {
-    if (!c) return '';
-    return DENOMINATIONS.filter((d) => (c[String(d)] || 0) !== 0)
-      .map((d) => `${d}x${c[String(d)]}`)
-      .join(' ');
+  const dateStr = (ts: number) => {
+    const d = new Date(ts);
+    const p = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())}`;
   };
-  const typeLabel: Record<string, string> = {
-    reserve: '準備金',
-    sale: '会計',
-    withdraw: '途中出金',
-    adjust: '調整',
-    cancel: '取消',
-    'transfer-out': 'モード間受け渡し（送出）',
-    'transfer-in': 'モード間受け渡し（受入）',
+  const byId = new Map(entries.map((e) => [e.id, e]));
+
+  // 1エントリ分の仕訳行（取消は対象の逆仕訳として別途生成）
+  const journalOf = (e: LedgerEntry): JournalRow[] => {
+    const rows: JournalRow[] = [];
+    const push = (
+      debitAccount: string, creditAccount: string, amount: number,
+      summary: string, partner: string,
+    ) => {
+      if (amount === 0) return;
+      rows.push({
+        date: dateStr(e.createdAt),
+        debitAccount, debitAmount: amount,
+        creditAccount, creditAmount: amount,
+        summary, partner, actor: e.actor, entryId: e.id,
+      });
+    };
+    switch (e.type) {
+      case 'sale': {
+        for (const line of normalizeArray<SaleLine>(e.items)) {
+          const allocations = normalizeArray<SaleAllocation>(line.allocations)
+            .filter((a) => a && typeof a.recipient === 'string' && Number.isFinite(a.amount));
+          const summary = `${line.name} ×${line.qty}`;
+          if (allocations.length > 0 &&
+              allocations.reduce((sum, a) => sum + a.amount, 0) === line.price) {
+            for (const a of allocations) {
+              push('現金', '売上高', a.amount * line.qty, summary, a.recipient);
+            }
+          } else {
+            push('現金', '売上高', line.price * line.qty, summary, line.recipient);
+          }
+        }
+        break;
+      }
+      case 'reserve':
+        push('現金', '預り金', countsTotal(e.counts),
+          `予備金${e.note ? `（${e.note}）` : ''}`, e.target ?? '');
+        break;
+      case 'withdraw':
+        push('預り金', '現金', countsTotal(e.counts),
+          e.note === '精算支払い' ? '精算支払い' : `途中出金${e.note ? `（${e.note}）` : ''}`,
+          e.target ?? '');
+        break;
+      case 'adjust': {
+        const amount = e.amount ?? countsTotal(e.deltaCounts);
+        const isChangeDiff = (e.note ?? '').includes('お釣り差額');
+        if (amount > 0) {
+          push('現金', '雑収入', amount, e.note ?? '調整（増額）', e.target ?? '');
+        } else if (amount < 0) {
+          push(isChangeDiff ? '雑損失' : '雑費', '現金', -amount,
+            e.note ?? '調整（減額）', e.target ?? '');
+        }
+        break;
+      }
+      case 'transfer-out':
+        push('預り金', '現金', countsTotal(e.counts),
+          `団体間調整（送出）${e.counterpartEventName ? ` → ${e.counterpartEventName}` : ''}`,
+          e.target ?? '');
+        break;
+      case 'transfer-in':
+        push('現金', '預り金', countsTotal(e.counts),
+          `団体間調整（受入）${e.counterpartEventName ? ` ← ${e.counterpartEventName}` : ''}`,
+          e.target ?? '');
+        break;
+      default:
+        break;
+    }
+    return rows;
   };
-  const rows: string[][] = [
-    ['日時', '種別', '操作者', '対象者', '金額', '内訳', '受取金種', 'お釣り金種', 'メモ', '取消済み', 'ID'],
-  ];
+
+  const all: JournalRow[] = [];
   const sorted = [...entries].sort((a, b) => a.createdAt - b.createdAt);
   for (const e of sorted) {
-    let amount = '';
-    let detail = '';
-    if (e.type === 'sale') {
-      amount = String(e.total ?? countsTotal(e.received) - countsTotal(e.change));
-      detail = normalizeArray<SaleLine>(e.items)
-        .map((l) => {
-          const allocations = normalizeArray<SaleAllocation>(l.allocations);
-          const components = normalizeArray<NonNullable<SaleLine['components']>[number]>(l.components);
-          if (allocations.length === 0 && components.length === 0) {
-            return `${l.name} ${l.price}円x${l.qty} (${lineRecipients(l).join('・')})`;
-          }
-          const alloc = allocations
-            .map((a) => `${a.recipient} ${a.amount}円`).join('・');
-          if (components.length === 0) {
-            return `${l.name} ${l.price}円x${l.qty} (按分: ${alloc})`;
-          }
-          const comps = components
-            .map((c) => `${c.name}x${c.qty}`).join('・');
-          return `${l.name} ${l.price}円x${l.qty} (按分: ${alloc} / 構成: ${comps})`;
-        })
-        .join(' / ');
-    } else if (
-      e.type === 'reserve' || e.type === 'withdraw' ||
-      e.type === 'transfer-out' || e.type === 'transfer-in'
-    ) {
-      amount = String(countsTotal(e.counts));
-      detail = countsStr(e.counts);
-      if (e.transferId) {
-        detail += ` / 相手: ${e.counterpartEventName ?? e.counterpartEventId ?? ''} (${e.transferId})`;
+    if (e.type === 'cancel') {
+      const target = e.cancelsEntryId ? byId.get(e.cancelsEntryId) : undefined;
+      if (!target || target.type === 'cancel') continue;
+      for (const r of journalOf(target)) {
+        all.push({
+          ...r,
+          date: dateStr(e.createdAt),
+          debitAccount: r.creditAccount,
+          creditAccount: r.debitAccount,
+          summary: `取消: ${r.summary}`,
+          actor: e.actor,
+          entryId: e.id,
+        });
       }
-    } else if (e.type === 'adjust') {
-      amount = String(e.amount ?? countsTotal(e.deltaCounts));
-      detail = countsStr(e.deltaCounts);
-    } else if (e.type === 'cancel') {
-      detail = `取消対象: ${e.cancelsEntryId ?? ''}`;
+    } else {
+      all.push(...journalOf(e));
     }
+  }
+
+  const rows: string[][] = [[
+    '日付', '借方科目', '借方金額', '貸方科目', '貸方金額',
+    '摘要', '相手/ユーザー', 'モード', 'イベント', '操作者', '台帳ID',
+  ]];
+  for (const r of all) {
     rows.push([
-      new Date(e.createdAt).toISOString(),
-      typeLabel[e.type] ?? e.type,
-      e.actor,
-      e.target ?? '',
-      amount,
-      detail,
-      countsStr(e.received),
-      countsStr(e.change),
-      e.note ?? '',
-      cancelledIds.has(e.id) ? '取消済み' : '',
-      e.id,
+      r.date, r.debitAccount, String(r.debitAmount),
+      r.creditAccount, String(r.creditAmount),
+      r.summary, r.partner,
+      context.modeLabel ?? '', context.eventName ?? '',
+      r.actor, r.entryId,
     ]);
   }
-  return '﻿' + rows.map((r) => r.map(esc).join(',')).join('\r\n');
+  return '\uFEFF' + rows.map((r) => r.map(esc).join(',')).join('\r\n');
 }

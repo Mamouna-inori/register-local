@@ -86,7 +86,9 @@ input,select,textarea{font-family:var(--font);font-size:16px}
    単なる注記・説明はexe infoLabel様式: 本文下部・操作段直上にシアン185
    （#41fbff）文字で「※〜」と置く（C01AB infoLabel 51,396・378x18、
    C07BA 132,357・342x18、C07AB 25,357・225x18。地色に直接、罫なし）。
-   注意: 黒地・黄罫・黄文字。エラー: 赤帯（パレット30）・白文字。
+   警告・エラー: exe案内データ未設定エラー様式の赤帯（パレット30
+   #ff403c）・白文字に統一（exeに黄警告帯の根拠なし）。デモは状態帯
+   として黄地・黒文字（下部帯の状態ラベルと同系）。
    完了: 黒地・緑罫・緑文字。角丸・影・グラデーションなし。 */
 .tscreen-note{
   flex-shrink:0;color:var(--cyan);font-size:16px;line-height:1.25;
@@ -99,7 +101,7 @@ input,select,textarea{font-family:var(--font);font-size:16px}
 }
 /* info帯は残さない方針だが、使われた場合も水色注記として見えるようにする */
 .talert-info{background:transparent;border:0;color:var(--cyan);padding:2px 12px}
-.talert-warning{background:#000;border-color:var(--yellow);color:var(--yellow)}
+.talert-warning,.talert-demo{background:var(--yellow);border-color:var(--yellow);color:#000}
 .talert-error{background:#ff403c;border-color:#ff403c;color:#fff}
 .talert-success{background:#000;border-color:var(--green);color:var(--green)}
 .talert-body{flex:1;min-width:0}
@@ -662,8 +664,8 @@ table.tsummary-compact th,table.tsummary-compact td{height:22px;padding:0 6px}
 .tsetting-modes .ttoggle-btn{min-height:42px;padding:2px 10px;white-space:nowrap}
 /* 表の直下（wrap内）の警告・注記は表と一体に見せる */
 .tsetting-table-wrap>.talert{border-top:1px solid var(--line);border-radius:0}
-.tsetting-note-error{color:var(--red)}
-.tsetting-note-warning{color:var(--yellow)}
+.tsetting-note-error{background:#ff403c;color:#fff}
+.tsetting-note-warning{background:#ff403c;color:#fff}
 .tsetting-note-success{color:var(--green)}
 @media (min-width:900px){
   .tform-stack>.tsetting-table-wrap-wide{grid-column:1/-1}
@@ -771,11 +773,13 @@ table.tsummary-compact th,table.tsummary-compact td{height:22px;padding:0 6px}
   font-variant-numeric:tabular-nums;white-space:nowrap;
 }
 .tcheckout-total-change{color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
-.tchange-shortage{color:var(--yellow);font-size:20px}
+.tchange-shortage{color:#ff403c;font-size:20px}
 /* 注記・警告の出現/文言変化で本文やボタンがずれないよう高さを予約する欄。
    操作段は下端固定、本文はこの欄の分だけ常に縮む */
-.tmsg-slot{flex-shrink:0;display:flex;flex-direction:column;justify-content:flex-end;min-height:52px}
-.tmsg-slot-tall{min-height:68px}
+.tmsg-slot{flex-shrink:0;display:flex;flex-direction:column;justify-content:flex-end;min-height:60px}
+.tmsg-slot-tall{min-height:88px}
+/* 数量設定の上限警告用に高さを常時予約（出現でテンキーがずれない） */
+.tqty-alert-slot{flex-shrink:0;min-height:36px;display:flex;flex-direction:column;justify-content:flex-end}
 .tchange-head{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.2;min-height:40px}
 .tchange-summary{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;height:20px;line-height:20px}
 @media (max-width:599px){.tchange-head{font-size:28px;min-height:34px}}
@@ -793,12 +797,18 @@ table.tsummary-compact th,table.tsummary-compact td{height:22px;padding:0 6px}
   .titems-actions .ttoggle-btn{min-width:0}
   /* 金種入力表・お釣り提案表・レジ金金種表: 従来の1列
      （金種/枚数/金額）に戻し、行高圧縮で収める。2列化は廃止 */
-  .tcounts-table td{height:26px;padding:0 4px}
-  .tcounts-table th{height:22px;padding:0 4px}
+  /* 行高は画面高に連動（640px級で約20px、800px級で26px上限）。
+     警告帯が同時に出ても本文が溢れてスクロールバーが出ないようにする。
+     会計画面側の行高30px指定（詳細度が高い）もここで上書きする */
+  .tcounts-table td,.tcheckout-received .tcounts-table td{
+    height:clamp(20px,3.25vh,26px);padding:0 4px}
+  .tcounts-table th{height:20px;padding:0 4px}
   .tcount-ctrl{gap:3px}
-  .tcount-ctrl .ticon-btn{width:34px;min-width:34px;height:26px;min-height:26px}
+  .tcount-ctrl .ticon-btn,.tcheckout-received .tcount-ctrl .ticon-btn{
+    width:34px;min-width:34px;height:clamp(20px,3.25vh,26px);min-height:clamp(20px,3.25vh,26px)}
   .tcount-ctrl .tfield{width:48px}
-  .tcount-ctrl .tfield-input{min-height:26px;height:26px}
+  .tcount-ctrl .tfield-input,.tcheckout-received .tcount-ctrl .tfield-input{
+    min-height:clamp(20px,3.25vh,26px);height:clamp(20px,3.25vh,26px)}
   .tcount-ctrl .tfield-input:focus{padding:1px 3px}
   .tcounts-editor>div:first-child{line-height:1.25;min-height:20px}
   table.tchange-table{font-size:18px}
@@ -832,18 +842,14 @@ table.tsummary-compact th,table.tsummary-compact td{height:22px;padding:0 6px}
   .tchoice-btn{height:54px}
   .ttoggle-btn{min-height:40px}
   .tchange-layout{gap:6px!important}
-  .tcounts-table td{height:24px}
-  .tcount-ctrl .ticon-btn{height:24px;min-height:24px}
-  .tcount-ctrl .tfield-input{min-height:24px;height:24px}
   .tcheckout-total{height:38px;min-height:38px}
   .tchange-table th,.tchange-table td{height:25px}
 }
 /* さらに短い画面（640px級）: 金種表1列のまま行高22px級まで詰める */
 @media (max-height:680px){
-  .tcounts-table td{height:22px}
-  .tcounts-table th{height:20px}
-  .tcount-ctrl .ticon-btn{height:22px;min-height:22px}
-  .tcount-ctrl .tfield-input{min-height:22px;height:22px}
+  .tmsg-slot{min-height:56px}
+  .tmsg-slot-tall{min-height:84px}
+  .tqty-alert-slot{min-height:32px}
   .tchange-table th,.tchange-table td{height:23px}
   .tchange-head{min-height:30px;font-size:26px}
   .tchange-summary{height:18px;line-height:18px}
