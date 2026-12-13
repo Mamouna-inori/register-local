@@ -2595,7 +2595,11 @@ export default function App() {
 
   // 一覧ページング（exe前画面/次画面。スクロールさせず縦幅で1ページ行数を決める）
   const setupModePager = usePager(modesList.length + 1,
-    (w) => (w >= 900 ? 96 : 68), { columns: (w) => (w < 600 ? 1 : 3) });
+    // モードボタン高(.tmode-btn: exe S00AB 170x250比率)+格子間隔8
+    (w) => (w < 600
+      ? Math.min(108, Math.max(84, window.innerHeight * 0.15)) + 8
+      : Math.min(260, Math.max(180, window.innerHeight * 0.36)) + 8),
+    { columns: (w) => (w < 600 ? 1 : 3) });
   const setupUserPager = usePager(usersState.users.length + 1,
     (w) => (w >= 900 ? 96 : 68), { columns: (w) => (w < 600 ? 2 : 3) });
   const setupEventPager = usePager(
@@ -2806,7 +2810,7 @@ export default function App() {
     <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', width: '100%', px: { xs: 1, md: 2 }, py: 1 }}>
       {effectiveStep === 'mode' && (
         <>
-        <Box ref={setupModePager.ref} sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+        <Box ref={setupModePager.ref} className="tsetup-pager" sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
           <Grid container spacing={1}>
             {modesList.slice(setupModePager.start, setupModePager.end).map((def) => {
               const m = def.id;
@@ -2814,7 +2818,7 @@ export default function App() {
               return (
                 <Grid key={m} size={{ xs: 12, sm: 4 }}>
                   <Button
-                    className={selected ? 'tchoice-btn tbtn-immediate tbtn-selected' : 'tchoice-btn tbtn-immediate'}
+                    className={selected ? 'tchoice-btn tmode-btn tbtn-immediate tbtn-selected' : 'tchoice-btn tmode-btn tbtn-immediate'}
                     aria-pressed={selected}
                     onClick={() => setPendingMode(selected ? null : m)}
                   >
@@ -2827,8 +2831,8 @@ export default function App() {
               <Grid size={{ xs: 12, sm: 4 }}>
                 <Button
                   className={modesList.length === 0
-                    ? 'tchoice-btn tbtn-immediate tbtn-set-blink'
-                    : 'tchoice-btn tbtn-immediate'}
+                    ? 'tchoice-btn tmode-btn tbtn-immediate tbtn-set-blink'
+                    : 'tchoice-btn tmode-btn tbtn-immediate'}
                   onClick={() => setModeAddOpen(true)}
                 >
                   ＋ モード追加
@@ -2844,7 +2848,7 @@ export default function App() {
       )}
       {effectiveStep === 'user' && mode && (
         <>
-          <Box ref={setupUserPager.ref} sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+          <Box ref={setupUserPager.ref} className="tsetup-pager" sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
           <Grid container spacing={1}>
             {usersState.users.slice(setupUserPager.start, setupUserPager.end).map((u) => {
               const selected = u.name === pendingUser;
@@ -2901,7 +2905,7 @@ export default function App() {
             </Stack>
           ) : (
             <>
-              <Box ref={setupEventPager.ref} sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+              <Box ref={setupEventPager.ref} className="tsetup-pager" sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
               <Grid container spacing={1}>
                 {eventsState.events.filter((e) => !e.archived)
                   .slice(setupEventPager.start, setupEventPager.end).map((ev) => {
@@ -3170,7 +3174,7 @@ export default function App() {
         {tab === 'menu' && (
           // 機能一覧（exe C00AA 車掌メニュー: 240x65ボタンの格子）
           <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
-          <Grid container spacing={1} className="tmenu-grid">
+          <Grid container spacing={3} className="tmenu-grid">
             {([
               { label: 'レジ', onClick: () => setTab('register') },
               { label: '頒布物', onClick: () => setTab('items') },
@@ -3193,7 +3197,7 @@ export default function App() {
                   fullWidth
                   color={item.danger ? 'error' : undefined}
                   onClick={() => blinkThen(item.onClick)}
-                  sx={{ minHeight: { xs: 64, md: 88 }, fontSize: 16 }}
+                  className="tmenu-btn"
                 >
                   {item.label}
                 </Button>

@@ -1021,12 +1021,19 @@ table.tsummary-compact th,table.tsummary-compact td{height:24px;padding:1px 6px;
 .tmsg-context-fixed,.tmsg-context-sep{flex-shrink:0;white-space:nowrap}
 .tmsg-context-event{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (min-width:600px){.tmsg-context{font-size:13px}}
-/* PC幅: メニュー格子は本文高さいっぱいに配分し下半分の空白をなくす */
-.tmenu-grid{height:100%;align-content:stretch}
+/* メニュー格子はexe C00AA実測比率: ボタン240x65・2列(x129/430)・
+   y41から100間隔(行間35)、文字18。ボタン高/本文高=65/436=14.9%、
+   文字/ボタン高=18/65=27.7%、行間/ボタン高=54%。本文いっぱいに
+   伸ばさず、固定比率の高さで格子ごと本文中央に置く。 */
+.tmenu-grid{height:100%;align-content:center;justify-content:center;
+  row-gap:clamp(6px,1.8vh,18px)}
 .tmenu-grid>.tgrid-item{display:flex}
-.tmenu-grid .tbtn{flex:1;height:auto;min-height:64px}
+.tmenu-grid .tbtn{flex:1;height:clamp(58px,10.5vh,68px);min-height:58px;
+  font-size:18px}
 @media (min-width:900px){
-  .tmenu-grid .tbtn{min-height:88px}
+  .tmenu-grid>.tgrid-item{max-width:340px}
+  .tmenu-grid .tbtn{height:clamp(68px,11vh,88px);min-height:68px;
+    font-size:22px}
   /* 選択ボタンが横に伸びすぎないよう上限を設ける */
   .tselect-grid{grid-template-columns:repeat(auto-fill,minmax(min(280px,100%),340px));justify-content:start}
   /* 数量設定: 表とテンキーの間隔を詰め、上寄せで空白の偏りを解消 */
@@ -1053,3 +1060,14 @@ table.tsummary-compact th,table.tsummary-compact td{height:24px;padding:1px 6px;
 @keyframes tbtn-danger-blink{0%,49%{background:#ff403c;color:#fff}50%,100%{background:#fff;color:#ff403c}}
 .tbtn-error.tbtn-set-blink{animation:tbtn-danger-blink 0.8s steps(1) infinite}
 @media (prefers-reduced-motion:reduce){.tbtn-error.tbtn-set-blink{animation:none;background:#ff403c;color:#fff}}
+
+/* 初期選択S00AB: exeはボタン170x250がy111-361(本文436の25-83%)、
+   注記noInfoLabelは(400,367)でボタン直下6px。選択画面は格子を
+   本文中央に置き、注記・確定案内は格子直下=操作段直上に来る形へ
+   モード/イベント/ユーザーで統一する。 */
+.tsetup-pager{display:flex;flex-direction:column;justify-content:center}
+.tchoice-btn.tmode-btn{height:clamp(84px,15vh,108px);font-size:18px;
+  white-space:normal;overflow-wrap:anywhere}
+@media (min-width:600px){
+  .tchoice-btn.tmode-btn{height:clamp(180px,36vh,260px);font-size:20px}
+}
