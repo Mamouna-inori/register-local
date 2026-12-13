@@ -1,7 +1,7 @@
 {
   "name": "TIMSレジ（ローカル版）",
   "short_name": "TIMSレジ",
-  "description": "コミケ用 簡易レジ・釣銭／売上管理（ローカル保存版）",
+  "description": "簡易レジ・釣銭／売上管理（ローカル保存版）",
   "lang": "ja",
   "start_url": ".",
   "scope": ".",
