@@ -566,7 +566,6 @@ export function ToggleButton(
       onClick={() => { if (!props.disabled) props.onChange?.(!on); }}
     >
       <span className="ttoggle-label">{props.label}</span>
-      <span className="ttoggle-state">{on ? 'ON' : 'OFF'}</span>
     </button>
   );
 }

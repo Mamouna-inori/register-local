@@ -2749,7 +2749,7 @@ export default function App() {
         aria-pressed={soundOn}
         onClick={toggleSound}
       >
-        <span>音</span><span>{soundOn ? 'ON' : 'OFF'}</span>
+        <span>音</span>
       </Button>
       <Button
         className={wakeLock ? 'tbottom-toggle tbottom-toggle-wake tbottom-toggle-on' : 'tbottom-toggle tbottom-toggle-wake'}
@@ -2757,7 +2757,7 @@ export default function App() {
         aria-pressed={wakeLock}
         onClick={() => setWakeLock(!wakeLock)}
       >
-        <span>消灯</span><span>防止</span><span>{wakeLock ? 'ON' : 'OFF'}</span>
+        <span>消灯</span><span>防止</span>
       </Button>
       <Button
         className="tbottom-small"
