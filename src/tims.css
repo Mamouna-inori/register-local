@@ -524,7 +524,7 @@ table.tchange-table{font-size:20px;font-family:var(--font-dot)}
 .toperation-spacer{flex:1}
 
 /* ---- 会計画面（C01AA）: 合計表示のみ＋受取金種の枚数入力
-   （明細は会計確認画面。スマホは金種表2列化でスクロールなし） ---- */
+   （明細は会計確認画面。スマホは金種表1列・行高圧縮でスクロールなし） ---- */
 .tcheckout-layout{display:flex;flex-direction:column;gap:8px}
 .tcheckout-received{min-width:0}
 .tcheckout-received .tcounts-table td{height:30px;padding:0 6px}
@@ -758,19 +758,27 @@ table.tsummary-compact th,table.tsummary-compact td{height:22px;padding:0 6px}
    本文余白16。640pxでは本文コンテンツ約376px（警告1つで約340px）、
    700pxでは約436px（警告1つで約400px）が予算。
    対策: (1) 会計画面は明細表を廃止し合計表示のみ
-   (2) 金種入力表・お釣り表・レジ金金種表はスマホで2列化し10行→5行
+   (2) 金種入力表・お釣り表・レジ金金種表は1列のまま行高圧縮（2列化は2026-12-13に廃止）
    (3) 警告は同時表示せず優先度順に1つだけ (4) 短い画面では帯・操作段・
    設定行・テンキーを圧縮 (5) 一覧系は従来通り実測ページングで追随 ---- */
 .tcheckout-total{
-  display:flex;align-items:center;gap:10px;flex-wrap:wrap;
-  min-height:40px;padding:4px 10px;background:#000;border:1px solid var(--line);
+  display:flex;align-items:center;gap:10px;flex-wrap:nowrap;overflow:hidden;
+  height:42px;min-height:42px;padding:4px 10px;background:#000;border:1px solid var(--line);
+  white-space:nowrap;
 }
 .tcheckout-total-amount{
   font-family:var(--font-dot);font-size:24px;color:var(--yellow);
   font-variant-numeric:tabular-nums;white-space:nowrap;
 }
-.tcheckout-total-change{color:var(--text-dim);white-space:nowrap}
+.tcheckout-total-change{color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .tchange-shortage{color:var(--yellow);font-size:20px}
+/* 注記・警告の出現/文言変化で本文やボタンがずれないよう高さを予約する欄。
+   操作段は下端固定、本文はこの欄の分だけ常に縮む */
+.tmsg-slot{flex-shrink:0;display:flex;flex-direction:column;justify-content:flex-end;min-height:52px}
+.tmsg-slot-tall{min-height:68px}
+.tchange-head{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.2;min-height:40px}
+.tchange-summary{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;height:20px;line-height:20px}
+@media (max-width:599px){.tchange-head{font-size:28px;min-height:34px}}
 .tsummary-overall{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tsummary-transfer-row{line-height:24px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tsummary-compact td:first-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -783,59 +791,19 @@ table.tsummary-compact th,table.tsummary-compact td{height:22px;padding:0 6px}
   .toperation-compact .tpage-indicator{min-width:36px;padding:2px}
   .toperation-compact .tbtn{padding:4px 8px}
   .titems-actions .ttoggle-btn{min-width:0}
-  /* 金種入力表: 2列化（金種/在庫を左、−枚数＋を右。金額列は合計行のみ） */
-  .tcounts-table{display:block}
-  .tcounts-table thead{display:none}
-  .tcounts-table tbody{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
-  .tcounts-table tr{
-    display:grid;grid-template-columns:66px minmax(0,1fr);
-    grid-template-areas:"denom ctrl" "stock ctrl";
-    min-height:40px;border-bottom:1px solid var(--line);
-  }
-  .tcounts-table tr:nth-child(odd){border-right:1px solid var(--line)}
-  .tcounts-table td{
-    display:flex;align-items:center;height:auto;padding:0 4px;border:0;
-  }
-  .tcounts-table .tcount-denom{grid-area:denom;justify-content:flex-end;font-size:15px}
-  .tcounts-table .tcount-cell{grid-area:ctrl;justify-content:center}
-  .tcounts-table .tcount-stock{
-    grid-area:stock;justify-content:flex-end;font-size:12px;color:var(--text-dim);
-  }
-  .tcounts-table .tcount-amount{display:none}
-  .tcounts-table tr.ttotal{
-    grid-column:1/-1;display:flex;justify-content:space-between;
-    align-items:center;min-height:30px;border-right:0;
-  }
-  .tcounts-table tr.ttotal .tcount-cell,
-  .tcounts-table tr.ttotal .tcount-stock{display:none}
-  .tcounts-table tr.ttotal .tcount-amount{display:flex}
-  .tcounts-editor>div:first-child{line-height:1.25}
-  /* お釣り提案表・レジ金金種表: 2列化（金額列は合計行のみ） */
-  .tchange-table,.tcash-denom-table{display:block}
-  .tchange-table thead,.tcash-denom-table thead{display:none}
-  .tchange-table tbody,.tcash-denom-table tbody{
-    display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);
-  }
-  .tchange-table tr,.tcash-denom-table tr{
-    display:flex;align-items:center;justify-content:space-between;
-    min-height:34px;border-bottom:1px solid var(--line);
-  }
-  .tcash-denom-table tr{min-height:22px}
-  .tchange-table tr:nth-child(odd),.tcash-denom-table tr:nth-child(odd){
-    border-right:1px solid var(--line);
-  }
-  .tchange-table td,.tcash-denom-table td{
-    display:flex;align-items:center;height:auto;padding:0 8px;border:0;
-  }
-  .tchange-table .tdenom-amount,.tcash-denom-table .tdenom-amount{display:none}
-  .tchange-table tr.ttotal,.tcash-denom-table tr.ttotal{
-    grid-column:1/-1;min-height:30px;border-right:0;
-  }
-  .tcash-denom-table tr.ttotal{min-height:24px}
-  .tchange-table tr.ttotal .tdenom-count,
-  .tcash-denom-table tr.ttotal .tdenom-count{display:none}
-  .tchange-table tr.ttotal .tdenom-amount,
-  .tcash-denom-table tr.ttotal .tdenom-amount{display:flex}
+  /* 金種入力表・お釣り提案表・レジ金金種表: 従来の1列
+     （金種/枚数/金額）に戻し、行高圧縮で収める。2列化は廃止 */
+  .tcounts-table td{height:26px;padding:0 4px}
+  .tcounts-table th{height:22px;padding:0 4px}
+  .tcount-ctrl{gap:3px}
+  .tcount-ctrl .ticon-btn{width:34px;min-width:34px;height:26px;min-height:26px}
+  .tcount-ctrl .tfield{width:48px}
+  .tcount-ctrl .tfield-input{min-height:26px;height:26px}
+  .tcount-ctrl .tfield-input:focus{padding:1px 3px}
+  .tcounts-editor>div:first-child{line-height:1.25;min-height:20px}
+  table.tchange-table{font-size:18px}
+  .tchange-table th,.tchange-table td{height:27px;padding:0 6px}
+  .tcash-denom-table th,.tcash-denom-table td{height:20px;padding:0 6px}
   /* 集計・精算の固定部を詰める（頒布物別行のページング予算を確保） */
   .tsummary-paper{padding:8px!important}
   .tsummary-denom{line-height:1.4;padding:2px 8px}
@@ -864,4 +832,61 @@ table.tsummary-compact th,table.tsummary-compact td{height:22px;padding:0 6px}
   .tchoice-btn{height:54px}
   .ttoggle-btn{min-height:40px}
   .tchange-layout{gap:6px!important}
+  .tcounts-table td{height:24px}
+  .tcount-ctrl .ticon-btn{height:24px;min-height:24px}
+  .tcount-ctrl .tfield-input{min-height:24px;height:24px}
+  .tcheckout-total{height:38px;min-height:38px}
+  .tchange-table th,.tchange-table td{height:25px}
+}
+/* さらに短い画面（640px級）: 金種表1列のまま行高22px級まで詰める */
+@media (max-height:680px){
+  .tcounts-table td{height:22px}
+  .tcounts-table th{height:20px}
+  .tcount-ctrl .ticon-btn{height:22px;min-height:22px}
+  .tcount-ctrl .tfield-input{min-height:22px;height:22px}
+  .tchange-table th,.tchange-table td{height:23px}
+  .tchange-head{min-height:30px;font-size:26px}
+  .tchange-summary{height:18px;line-height:18px}
+  .ttoggle-btn{min-height:34px}
+  /* お釣り実渡し入力の見出しはトグル文言と重複するので省く */
+  .tchange-layout .tcounts-editor>div:first-child{display:none}
+}
+
+/* 金種行タップで枚数設定テンキー（＋/−増減と併用） */
+.tcount-row{cursor:pointer}
+.tcounts-hint{color:var(--text-dim);font-size:13px;margin-left:8px;white-space:nowrap}
+/* 金種表スケール: スマホは現行の行高、タブレット/PCは縦横に応じて大きく。
+   vhとvwの小さい方に連動し、横向き短辺でも溢れない範囲に clamp する */
+@media (min-width:600px){
+  .tcounts-table{font-size:clamp(17px,min(2.2vh,2vw),20px)}
+  .tcounts-table td{height:clamp(34px,min(5vh,4.5vw),48px);padding:0 8px}
+  .tcounts-table th{height:clamp(26px,min(3.6vh,3.2vw),34px);padding:0 8px}
+  .tcount-ctrl{gap:5px}
+  .tcount-ctrl .ticon-btn{
+    width:clamp(38px,min(5vh,4.5vw),48px);min-width:clamp(38px,min(5vh,4.5vw),48px);
+    height:clamp(30px,min(4.4vh,4vw),42px);min-height:clamp(30px,min(4.4vh,4vw),42px);
+    font-size:20px;
+  }
+  .tcount-ctrl .tfield{width:clamp(56px,min(7vh,6vw),72px)}
+  .tcount-ctrl .tfield-input{
+    height:clamp(30px,min(4.4vh,4vw),42px);min-height:clamp(30px,min(4.4vh,4vw),42px);
+    font-size:clamp(17px,min(2.2vh,2vw),20px);
+  }
+  .tcheckout-received .tcounts-table td{height:clamp(34px,min(5vh,4.5vw),48px)}
+  .tcheckout-received .tcount-ctrl .ticon-btn{
+    width:clamp(38px,min(5vh,4.5vw),48px);min-width:clamp(38px,min(5vh,4.5vw),48px);
+    height:clamp(30px,min(4.4vh,4vw),42px);min-height:clamp(30px,min(4.4vh,4vw),42px);
+  }
+  .tcheckout-received .tcount-ctrl .tfield-input{
+    height:clamp(30px,min(4.4vh,4vw),42px);min-height:clamp(30px,min(4.4vh,4vw),42px);
+  }
+  table.tchange-table{font-size:clamp(20px,min(2.8vh,2.4vw),26px)}
+  .tchange-table th,.tchange-table td{height:clamp(34px,min(5vh,4.5vw),48px);padding:0 10px}
+  .tcash-denom-table{font-size:clamp(16px,min(2vh,1.8vw),19px)}
+  .tcash-denom-table th,.tcash-denom-table td{height:clamp(24px,min(3.4vh,3vw),34px);padding:0 8px}
+}
+@media (min-width:900px){
+  .tcounts-table td{height:clamp(38px,min(5.6vh,4vw),56px)}
+  .tcheckout-received .tcounts-table td{height:clamp(38px,min(5.6vh,4vw),56px)}
+  .tchange-table th,.tchange-table td{height:clamp(38px,min(5.6vh,4vw),56px)}
 }

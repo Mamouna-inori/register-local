@@ -407,9 +407,14 @@ function CountsEditor(props: {
   onChange: (c: Counts) => void;
   maxCounts?: Counts;
   label?: string;
+  /** 枚数設定テンキー画面の画面コード（親画面に合わせる） */
+  code?: string;
   /** 表示する金種を絞る（お釣り手動指定で在庫のある金種だけ出す等） */
   denominations?: number[];
 }) {
+  // ＋/−増減に加え、金種の行を押すと全画面テンキーで枚数を直接設定できる
+  const [editing, setEditing] = useState<number | null>(null);
+  const [pending, setPending] = useState(0);
   const value = normalizeCounts(props.value);
   const setCount = (denom: number, n: number) => {
     const next = { ...value, [String(denom)]: Math.max(0, Math.trunc(n) || 0) };
@@ -419,7 +424,10 @@ function CountsEditor(props: {
   return (
     <Box className="tcounts-editor">
       {props.label && (
-        <Typography variant="subtitle2" sx={{ mb: 0.5 }}>{props.label}</Typography>
+        <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
+          {props.label}
+          <span className="tcounts-hint">（行タップで枚数設定）</span>
+        </Typography>
       )}
       <div className="ttable-wrap">
         <table className="ttable tcounts-table">
@@ -437,11 +445,16 @@ function CountsEditor(props: {
               const max = hasMax ? props.maxCounts![String(d)] || 0 : undefined;
               const over = max !== undefined && count > max;
               return (
-                <tr key={d} className={over ? 'tover' : undefined}>
+                <tr
+                  key={d}
+                  className={over ? 'tover tcount-row' : 'tcount-row'}
+                  onClick={() => { setPending(count); setEditing(d); }}
+                  aria-label={`${d.toLocaleString()}円 ${count}枚。押して枚数設定`}
+                >
                   <td className="num tcount-denom">{d.toLocaleString()}円</td>
                   <td className="ctr tcount-cell">
                     <span className="tcount-ctrl">
-                      <IconButton size="small" aria-label={`${d.toLocaleString()}円を1枚減らす`} onClick={() => setCount(d, count - 1)} disabled={count <= 0}>
+                      <IconButton size="small" aria-label={`${d.toLocaleString()}円を1枚減らす`} onClick={(e: React.MouseEvent) => { e.stopPropagation(); setCount(d, count - 1); }} disabled={count <= 0}>
                         <RemoveIcon />
                       </IconButton>
                       <TextField
@@ -450,10 +463,11 @@ function CountsEditor(props: {
                         type="number"
                         value={count}
                         onChange={(e) => setCount(d, Number(e.target.value))}
+                        onClick={(e: React.MouseEvent) => e.stopPropagation()}
                         inputProps={{ min: 0, inputMode: 'numeric', 'aria-label': `${d.toLocaleString()}円の枚数` }}
                         error={over}
                       />
-                      <IconButton size="small" aria-label={`${d.toLocaleString()}円を1枚増やす`} onClick={() => setCount(d, count + 1)}>
+                      <IconButton size="small" aria-label={`${d.toLocaleString()}円を1枚増やす`} onClick={(e: React.MouseEvent) => { e.stopPropagation(); setCount(d, count + 1); }}>
                         <AddIcon />
                       </IconButton>
                     </span>
@@ -472,6 +486,35 @@ function CountsEditor(props: {
           </tbody>
         </table>
       </div>
+      {editing !== null && (
+        <SettingScreen
+          code={props.code ?? 'C01AA'}
+          title="枚数設定"
+          bodyClassName="tprice-keypad-body"
+          note={hasMax
+            ? `${editing.toLocaleString()}円の在庫は ${props.maxCounts![String(editing)] || 0}枚です。`
+            : undefined}
+          onClose={() => setEditing(null)}
+          onSet={() => setCount(editing, pending)}
+          onKeyDown={(e) => {
+            if (/^[0-9]$/.test(e.key)) {
+              setPending((v) => {
+                const next = Number(`${v || ''}${e.key}`);
+                return next <= 99999999 ? next : v;
+              });
+            } else if (e.key === 'Backspace') {
+              setPending((v) => Math.trunc(v / 10));
+            }
+          }}
+        >
+          <AmountKeypad
+            label={`${editing.toLocaleString()}円の枚数`}
+            unit="枚"
+            value={pending}
+            onChange={setPending}
+          />
+        </SettingScreen>
+      )}
     </Box>
   );
 }
@@ -1133,12 +1176,12 @@ function CheckoutScreen(props: {
           <div className="tcheckout-total" aria-label={`合計 ${yen(props.total)} ${count}点`}>
             <span>合計（{count}点）</span>
             <span className="tcheckout-total-amount">{yen(props.total)}</span>
-            {receivedTotal >= props.total && (
-              <span className="tcheckout-total-change">
-                受け取り {yen(receivedTotal)} ／ お釣り {yen(changeDue)}
-                {changeDue === 0 ? '（ちょうど）' : ''}
-              </span>
-            )}
+            <span className="tcheckout-total-change">
+              受け取り {yen(receivedTotal)} ／{' '}
+              {receivedTotal >= props.total
+                ? `お釣り ${yen(changeDue)}${changeDue === 0 ? '（ちょうど）' : ''}`
+                : `あと ${yen(props.total - receivedTotal)}`}
+            </span>
           </div>
           <div className="tcheckout-received">
             <CountsEditor
@@ -1149,19 +1192,20 @@ function CheckoutScreen(props: {
           </div>
         </div>
       </ScreenBody>
-      <ConfirmGuide action="会計を確定" />
-      {receivedTotal >= props.total && suggestion !== null && (
-        <ScreenNote>確定後にお渡しする金種を表示します。</ScreenNote>
-      )}
-      {receivedTotal < props.total ? (
-        <Alert severity="warning">
-          受け取り合計 {yen(receivedTotal)} ／ あと {yen(props.total - receivedTotal)} 足りません
-        </Alert>
-      ) : suggestion === null ? (
-        <Alert severity="warning">
-          お釣りをちょうど作れません（不足 {yen(diff)}）。確定後、お釣り画面で実際に渡した金種を入力してください。
-        </Alert>
-      ) : null}
+      <div className="tmsg-slot">
+        <ConfirmGuide action="会計を確定" />
+        {receivedTotal < props.total ? (
+          <Alert severity="warning">
+            あと {yen(props.total - receivedTotal)} 足りません
+          </Alert>
+        ) : suggestion === null ? (
+          <Alert severity="warning">
+            お釣りをちょうど作れません（不足 {yen(diff)}）
+          </Alert>
+        ) : (
+          <ScreenNote>確定後にお渡しする金種を表示します。</ScreenNote>
+        )}
+      </div>
       <ScreenActions>
         <Button onClick={props.onClose}>戻る</Button>
         <Button variant="contained" className={canConfirm ? 'tbtn-set-blink' : undefined} disabled={!canConfirm} onClick={confirm}>
@@ -1224,24 +1268,13 @@ function ChangeScreen(props: {
     <FullScreen code="C01AB" title="お釣り" onClose={props.onClose}>
       <ScreenBody>
         <Stack spacing={1} className="tchange-layout">
-          <Typography variant="h4" sx={{ color: TIMS.green }}>
+          <Typography variant="h4" className="tchange-head" sx={{ color: TIMS.green }}>
             お釣り {yen(result.changeDue)}
             {result.changeDue === 0 ? '（ちょうど）' : ''}
-            {shortage > 0 && (
-              <span className="tchange-shortage">（不足 {yen(shortage)}）</span>
-            )}
           </Typography>
-          {!manual && (
-            <Typography variant="body2" color="text.secondary">
-              合計 {yen(result.total)} ／ 受け取り {yen(result.receivedTotal)}
-              {shortage > 0 && ` ／ 提案 ${yen(recordedTotal)}`}
-            </Typography>
-          )}
-          {result.changeDue === 0 && !manual ? (
-            <Typography variant="body1">お渡しする金種はありません。</Typography>
-          ) : (
-            !manual && <DenomChips counts={recorded} large />
-          )}
+          <Typography variant="body2" color="text.secondary" className="tchange-summary">
+            合計 {yen(result.total)} ／ 受け取り {yen(result.receivedTotal)} ／ 提案 {yen(recordedTotal)}
+          </Typography>
           <ToggleButton
             checked={manual}
             label="実際に渡した金種が違う"
@@ -1250,29 +1283,38 @@ function ChangeScreen(props: {
               if (checked) setActual(recorded);
             }}
           />
-          {manual && (
+          {manual ? (
             <CountsEditor
-              label="実際に渡したお釣り"
+              code="C01AB" label="実際に渡したお釣り"
               value={actual}
               onChange={setActual}
               maxCounts={result.available}
             />
+          ) : result.changeDue === 0 ? (
+            <Typography variant="body1">お渡しする金種はありません。</Typography>
+          ) : (
+            <DenomChips counts={recorded} large />
           )}
         </Stack>
       </ScreenBody>
-      {manual
-        ? <ConfirmGuide action="差額を調整として記録" />
-        : <ConfirmGuide verb="お釣りをお渡し後" action="次へ" />}
-      {shortage > 0 ? (
-        <ScreenNote>
-          不足分は調整として記録済みです。実際に渡した金種が提案と違う場合は修正してください。
-        </ScreenNote>
-      ) : manual && denomDiffers && !overCounts ? (
-        <ScreenNote>
-          本来のお釣りとの差額 {yen(result.changeDue - actualTotal)} は、{result.actor} の調整として記録されます。
-        </ScreenNote>
-      ) : null}
-      {overCounts && <Alert severity="error">レジ内にない金種が含まれています</Alert>}
+      <div className="tmsg-slot">
+        {manual
+          ? <ConfirmGuide action="差額を調整として記録" />
+          : <ConfirmGuide verb="お釣りをお渡し後" action="次へ" />}
+        {overCounts ? (
+          <Alert severity="error">レジ内にない金種が含まれています</Alert>
+        ) : shortage > 0 ? (
+          <Alert severity="warning">
+            不足 {yen(shortage)}（調整として記録済み）
+          </Alert>
+        ) : manual && denomDiffers ? (
+          <ScreenNote>
+            差額 {yen(result.changeDue - actualTotal)} は{result.actor}の調整として記録されます。
+          </ScreenNote>
+        ) : (
+          <ScreenNote>実際に渡した金種が提案と違う場合は修正してください。</ScreenNote>
+        )}
+      </div>
       <ScreenActions>
         {manual && (
           <Button variant="contained" className={canCorrect ? 'tbtn-set-blink' : undefined} disabled={!canCorrect} onClick={correct}>
@@ -1314,7 +1356,7 @@ function ReserveScreen(props: {
               />
             </div>
           </div>
-          <CountsEditor label="入れる金種" value={counts} onChange={setCounts} />
+          <CountsEditor code="C07AF" label="入れる金種" value={counts} onChange={setCounts} />
         </Stack>
       </ScreenBody>
       <ConfirmGuide action={`${yen(total)} を追加`} />
@@ -1422,7 +1464,7 @@ function WithdrawScreen(props: {
             渡す金種の調整（{props.settlement ? '渡す額' : '出金額'} {yen(amount)}）
           </Typography>
           <CountsEditor
-            label={props.settlement ? '渡す金種（精算の提案が入っています）' : '出す金種（提案が入っています）'}
+            code="C07BA" label={props.settlement ? '渡す金種（精算の提案が入っています）' : '出す金種（提案が入っています）'}
             value={counts}
             onChange={setCounts}
             maxCounts={props.drawer}
@@ -1431,6 +1473,7 @@ function WithdrawScreen(props: {
           )}
         </Stack>
       </ScreenBody>
+      <div className="tmsg-slot tmsg-slot-tall">
       {step === 1
         ? <ConfirmGuide action="次へ" />
         : <ConfirmGuide action={props.settlement ? `${yen(amount)} の支払いを記録` : `${yen(amount)} を出金`} />}
@@ -1454,6 +1497,7 @@ function WithdrawScreen(props: {
             : `金種の合計（${yen(actualTotal)}）が出金額（${yen(amount)}）と一致していません`}
         </Alert>
       ) : null}
+      </div>
       <ScreenActions>
         {step === 1 ? (
           <>
@@ -1575,7 +1619,7 @@ function AdjustScreen(props: {
             対象の金種の調整（調整額 {yen(amount)}）
           </Typography>
           <CountsEditor
-            label="対象の金種（提案が入っています）"
+            code="C07BB" label="対象の金種（提案が入っています）"
             value={counts}
             onChange={setCounts}
             maxCounts={sign < 0 ? props.drawer : undefined}
@@ -1584,6 +1628,7 @@ function AdjustScreen(props: {
           )}
         </Stack>
       </ScreenBody>
+      <div className="tmsg-slot tmsg-slot-tall">
       {step === 1
         ? <ConfirmGuide action="次へ" />
         : <ConfirmGuide action={`調整を記録（${yen(sign * total)}）`} />}
@@ -1594,6 +1639,7 @@ function AdjustScreen(props: {
           レジ内の金種では {yen(amount)} をちょうど作れません。実際に動く金種を指定してください。
         </Alert>
       ) : null}
+      </div>
       <ScreenActions>
         {step === 1 ? (
           <>
@@ -1771,7 +1817,7 @@ function TransferScreen(props: {
             渡す金種の調整（受け渡し額 {yen(amount)}）
           </Typography>
           <CountsEditor
-            label={props.settlement ? '渡す金種（精算の提案が入っています）' : '渡す金種（提案が入っています）'}
+            code="C07BF" label={props.settlement ? '渡す金種（精算の提案が入っています）' : '渡す金種（提案が入っています）'}
             value={counts}
             onChange={setCounts}
             maxCounts={props.drawer}
@@ -1780,6 +1826,7 @@ function TransferScreen(props: {
           )}
         </Stack>
       </ScreenBody>
+      <div className="tmsg-slot tmsg-slot-tall">
       {step === 1
         ? <ConfirmGuide action="次へ" />
         : <ConfirmGuide action={`${yen(amount)} を受け渡す`} />}
@@ -1807,6 +1854,7 @@ function TransferScreen(props: {
             : `金種の合計（${yen(actualTotal)}）が受け渡し額（${yen(amount)}）と一致していません`}
         </Alert>
       ) : null}
+      </div>
       <ScreenActions>
         {step === 1 ? (
           <>
