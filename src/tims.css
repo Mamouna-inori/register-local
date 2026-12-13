@@ -919,3 +919,45 @@ table.tsummary-compact th,table.tsummary-compact td{height:22px;padding:0 6px}
   .tcheckout-layout{align-items:stretch}
   .tform-stack>.tcounts-editor{align-self:stretch}
 }
+
+/* お釣り画面・金種表の横/縦溢れ修正（2026-12-13、実機スクショ）:
+   在庫列（60px）を独立列にすると列幅合計412pxでスマホ幅を超え、
+   金額列が切れて横スクロールが出ていた。在庫は金種セル内の小さい
+   （n）表示に移し、スマホでは列幅を%配分にして必ず収める。
+   お釣り大表示はexe様式へ: 緑195自体はタイトル・列車番号の色だが、
+   地色に緑の大文字だけを置く前例はexeに無く、大きな値は黒地表示域
+   （上部帯の速度表示・blackPanel）＋色文字、拡大はZoom(2,2)級まで。
+   よって黒地表示域＋白ラベル＋緑金額（28px）＋白灰の内訳行にした。
+   縦は内訳行を表示域へ統合・編集見出し省略・注記2行分を予約し、
+   表の行は下限20pxまで縮んで合計行まで収まる。 */
+.tcount-stock{font-size:12px;color:var(--text-dim);margin-left:2px;white-space:nowrap}
+.tcounts-editor .ttable-wrap,.tchange-layout .ttable-wrap{overflow-x:hidden}
+.tchange-display{background:#000;border:1px solid var(--line);padding:4px 10px;flex-shrink:0}
+.tchange-head{display:flex;align-items:baseline;gap:10px;white-space:nowrap;overflow:hidden;line-height:1.15;min-height:32px}
+.tchange-head-label{color:#fff;font-size:16px}
+.tchange-head-amount{font-family:var(--font-dot);font-size:28px;color:var(--green);font-variant-numeric:tabular-nums}
+.tchange-summary{color:var(--text-dim);font-size:14px;height:18px;line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tchange-layout{gap:6px!important}
+.tchange-layout .tcounts-editor>div:first-child{display:none}
+.tchange-layout>.ttable-wrap{flex:1;min-height:0;display:flex}
+.tchange-layout .tchange-table{height:100%}
+@media (max-width:599px){
+  .tcounts-table th.col-denom{width:34%}
+  .tcounts-table th.col-count-ctrl{width:38%}
+  .tcounts-table th.col-amount{width:28%}
+  .tchange-table th.col-denom{width:34%}
+  .tchange-table th.col-count{width:26%}
+  .tchange-table th.col-amount{width:40%}
+  .tcounts-table td,.tcheckout-received .tcounts-table td{height:clamp(20px,3.4vh,30px)}
+  .tchange-table th,.tchange-table td{height:clamp(20px,3.4vh,30px)}
+  .tcount-ctrl .ticon-btn,.tcheckout-received .tcount-ctrl .ticon-btn{min-height:clamp(20px,3.4vh,30px)}
+  .tcount-ctrl .tfield-input,.tcheckout-received .tcount-ctrl .tfield-input{min-height:clamp(20px,3.4vh,30px)}
+  .tchange-msg-slot{min-height:74px}
+  .tchange-msg-slot .tscreen-note{font-size:15px;padding-left:8px;padding-right:8px}
+  .tchange-layout .ttoggle-btn{min-height:38px}
+}
+@media (min-width:600px){
+  .tcounts-table th.col-denom{width:140px}
+  .tchange-head-amount{font-size:32px}
+  .tchange-msg-slot{min-height:64px}
+}

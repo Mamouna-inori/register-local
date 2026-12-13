@@ -433,9 +433,8 @@ function CountsEditor(props: {
         <table className="ttable tcounts-table">
           <thead>
             <tr>
-              <th className="num col-denom">金種</th>
+              <th className="num col-denom">{hasMax ? '金種（在庫）' : '金種'}</th>
               <th className="ctr col-count-ctrl">枚数</th>
-              {hasMax && <th className="num col-stock">在庫</th>}
               <th className="num col-amount">金額</th>
             </tr>
           </thead>
@@ -451,7 +450,10 @@ function CountsEditor(props: {
                   onClick={() => { setPending(count); setEditing(d); }}
                   aria-label={`${d.toLocaleString()}円 ${count}枚。押して枚数設定`}
                 >
-                  <td className="num tcount-denom">{d.toLocaleString()}円</td>
+                  <td className="num tcount-denom">
+                    {d.toLocaleString()}円
+                    {hasMax && <span className="tcount-stock">（{max}）</span>}
+                  </td>
                   <td className="ctr tcount-cell">
                     <span className="tcount-ctrl">
                       <IconButton size="small" aria-label={`${d.toLocaleString()}円を1枚減らす`} onClick={(e: React.MouseEvent) => { e.stopPropagation(); setCount(d, count - 1); }} disabled={count <= 0}>
@@ -472,7 +474,6 @@ function CountsEditor(props: {
                       </IconButton>
                     </span>
                   </td>
-                  {hasMax && <td className="num tcount-stock">在庫{max}枚</td>}
                   <td className="num tcount-amount">{yen(d * count)}</td>
                 </tr>
               );
@@ -480,7 +481,6 @@ function CountsEditor(props: {
             <tr className="ttotal">
               <td className="tcount-denom">合計</td>
               <td className="tcount-cell" />
-              {hasMax && <td className="tcount-stock" />}
               <td className="num tcount-amount">{yen(countsTotal(value))}</td>
             </tr>
           </tbody>
@@ -1276,13 +1276,18 @@ function ChangeScreen(props: {
     <FullScreen code="C01AB" title="お釣り" onClose={props.onClose}>
       <ScreenBody>
         <Stack spacing={1} className="tchange-layout">
-          <Typography variant="h4" className="tchange-head" sx={{ color: TIMS.green }}>
-            お釣り {yen(result.changeDue)}
-            {result.changeDue === 0 ? '（ちょうど）' : ''}
-          </Typography>
-          <Typography variant="body2" color="text.secondary" className="tchange-summary">
-            合計 {yen(result.total)} ／ 受け取り {yen(result.receivedTotal)} ／ 提案 {yen(recordedTotal)}
-          </Typography>
+          {/* exe様式: 大きな値は黒地表示域＋緑195（タイトル・列車番号）で出す。
+              地色に緑の大文字だけを置く前例はexeにない */}
+          <div className="tchange-display">
+            <div className="tchange-head">
+              <span className="tchange-head-label">お釣り</span>
+              <span className="tchange-head-amount">{yen(result.changeDue)}</span>
+              {result.changeDue === 0 && <span className="tchange-head-label">（ちょうど）</span>}
+            </div>
+            <div className="tchange-summary">
+              合計 {yen(result.total)} ／ 受け取り {yen(result.receivedTotal)} ／ 提案 {yen(recordedTotal)}
+            </div>
+          </div>
           <ToggleButton
             checked={manual}
             label="実際に渡した金種が違う"
@@ -1305,7 +1310,7 @@ function ChangeScreen(props: {
           )}
         </Stack>
       </ScreenBody>
-      <div className="tmsg-slot">
+      <div className="tmsg-slot tchange-msg-slot">
         {manual
           ? <ConfirmGuide action="差額を調整として記録" />
           : <ConfirmGuide verb="お釣りをお渡し後" action="次へ" />}
