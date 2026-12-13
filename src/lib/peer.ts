@@ -675,18 +675,79 @@ export class ChunkReassembler {
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
 ];
-/** ICE収集待ち。STUN到達待ちで固まらないよう上限を設け、host候補だけでも出す */
-export function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 3000): Promise<void> {
-  if (pc.iceGatheringState === 'complete') return Promise.resolve();
+/**
+ * ICE収集待ちの上限。候補ゼロのまま打ち切って接続できないコードを
+ * 発行しないよう、旧3秒から延長する。ただし候補が1件でも入れば
+ * 下の猶予で早めに発行するので、通常の体感は旧より速い。
+ * 上限まで待つのは候補ゼロ（＝接続不能）の異常系だけ。
+ */
+export const ICE_GATHER_TIMEOUT_MS = 8000;
+/** 最初の候補が入ってから、srflx等の追加候補を待つ猶予 */
+export const ICE_CANDIDATE_GRACE_MS = 2500;
+/** srflx/relay候補が入ってから残りを待つ猶予（経路の要は揃ったため短く） */
+export const ICE_SRFLX_GRACE_MS = 500;
+export const NO_ICE_CANDIDATE_MESSAGE =
+  '接続候補を取得できませんでした。この端末の回線・ブラウザ設定' +
+  '（WebRTCやUDPが遮断されている等）で直接接続できない可能性があります。' +
+  '同一Wi-Fi／テザリング等の別の回線に替えるか、ブラウザを替えて、' +
+  'もう一度お試しください';
+
+/** SDP中のICE候補行の数 */
+export function countIceCandidates(sdp: string): number {
+  return sdp.split(/\r\n|\n/).filter((l) => l.startsWith('a=candidate:')).length;
+}
+/** 候補ゼロのSDPでは接続できないコードになるため、発行前に弾く */
+export function assertIceCandidates(sdp: string): void {
+  if (countIceCandidates(sdp) === 0) throw new Error(NO_ICE_CANDIDATE_MESSAGE);
+}
+
+/**
+ * ICE収集待ち。収集完了、または候補が入って猶予を過ぎたら候補数を返す。
+ * 上限まで候補ゼロなら0を返し、呼び出し側がエラーにする
+ * （接続できないコードは発行しない）。
+ */
+export function waitForIceGathering(
+  pc: RTCPeerConnection,
+  timeoutMs = ICE_GATHER_TIMEOUT_MS,
+  graceMs = ICE_CANDIDATE_GRACE_MS,
+): Promise<number> {
+  const seen = new Set<string>();
+  const noteSdp = () => {
+    for (const line of (pc.localDescription?.sdp ?? '').split(/\r\n|\n/)) {
+      if (line.startsWith('a=candidate:')) seen.add(line.slice('a=candidate:'.length));
+    }
+  };
+  noteSdp();
+  if (pc.iceGatheringState === 'complete') return Promise.resolve(seen.size);
   return new Promise((resolve) => {
-    const timer = setTimeout(done, timeoutMs);
+    let graceTimer: ReturnType<typeof setTimeout> | null = null;
+    const hardTimer = setTimeout(done, timeoutMs);
     function done() {
-      clearTimeout(timer);
+      clearTimeout(hardTimer);
+      if (graceTimer) clearTimeout(graceTimer);
       pc.removeEventListener('icegatheringstatechange', check);
-      resolve();
+      pc.removeEventListener('icecandidate', onCandidate);
+      noteSdp();
+      resolve(seen.size);
+    }
+    function scheduleGrace(ms: number) {
+      if (graceTimer) clearTimeout(graceTimer);
+      graceTimer = setTimeout(done, ms);
+    }
+    function onCandidate(e: RTCPeerConnectionIceEvent) {
+      if (!e.candidate) { done(); return; } // 収集完了の通知
+      const text = e.candidate.candidate;
+      const first = seen.size === 0;
+      if (text) seen.add(text);
+      noteSdp();
+      if (/ typ (srflx|relay)( |$)/.test(text)) scheduleGrace(ICE_SRFLX_GRACE_MS);
+      else if (first) scheduleGrace(graceMs);
     }
     function check() { if (pc.iceGatheringState === 'complete') done(); }
     pc.addEventListener('icegatheringstatechange', check);
+    pc.addEventListener('icecandidate', onCandidate);
+    // リスナー登録前に候補が入っていた場合も猶予で発行する
+    if (seen.size > 0) scheduleGrace(graceMs);
   });
 }
 
@@ -835,11 +896,18 @@ export async function hostCreateOfferCode(): Promise<string> {
   if (!unsubscribeStore) unsubscribeStore = subscribeStore(scheduleBroadcast);
   startHeartbeat();
   refreshHostState();
-  const offer = await pc.createOffer();
-  await pc.setLocalDescription(offer);
-  await waitForIceGathering(pc);
-  const sdp = pc.localDescription?.sdp ?? offer.sdp ?? '';
-  return encodeSignal({ v: 1, kind: 'offer', sdp: stripSdp(sdp), edition: THIS_EDITION, hostGuest: hostGuestFlag });
+  try {
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await waitForIceGathering(pc);
+    const sdp = pc.localDescription?.sdp ?? offer.sdp ?? '';
+    assertIceCandidates(sdp);
+    return await encodeSignal({ v: 1, kind: 'offer', sdp: stripSdp(sdp), edition: THIS_EDITION, hostGuest: hostGuestFlag });
+  } catch (e) {
+    // 候補ゼロ等で発行できない枠は残さず、同じ画面から再試行できるようにする
+    closeHostPeer(id, false);
+    throw e;
+  }
 }
 
 async function handleHostMessage(peer: HostPeer, text: string) {
@@ -965,10 +1033,18 @@ export async function childJoinWithOfferCode(code: string): Promise<string> {
       disconnectChild('親機との接続が切れました。自分のデータ表示に戻りました。再ペアリングしてください', true);
     }
   };
-  await pc.setRemoteDescription({ type: 'offer', sdp: payload.sdp });
-  const answer = await pc.createAnswer();
-  await pc.setLocalDescription(answer);
-  await waitForIceGathering(pc);
+  let answer: RTCSessionDescriptionInit;
+  try {
+    await pc.setRemoteDescription({ type: 'offer', sdp: payload.sdp });
+    answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    await waitForIceGathering(pc);
+    assertIceCandidates(pc.localDescription?.sdp ?? answer.sdp ?? '');
+  } catch (e) {
+    // 候補ゼロ等で応答できない場合は後始末し、同じ画面から再試行できるようにする
+    disconnectChild('');
+    throw e;
+  }
   setState({ status: '応答コードを親機に渡してください', error: '' });
   setTimeout(() => {
     if (state.role !== 'child' && childPc === pc) {

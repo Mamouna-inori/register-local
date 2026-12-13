@@ -1,7 +1,8 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   ChunkReassembler, answerRejection, chunkMessage, decodeSignal, diagnosePackedSignal,
-  encodeSignal, getLastSignalFallbackReason, stripSdp,
+  assertIceCandidates, countIceCandidates, encodeSignal,
+  getLastSignalFallbackReason, stripSdp, waitForIceGathering,
 } from './peer';
 
 // storeはlocalStorageを使うため、動的import前にスタブを用意する
@@ -400,5 +401,60 @@ describe('親機ゲスト識別', () => {
     const legacy = await decodeSignal(await encodeSignal(
       { v: 1, kind: 'offer', sdp: 'v=0' }));
     expect(legacy.hostGuest).toBeUndefined();
+  });
+});
+
+describe('ICE候補ゼロではコードを発行しない', () => {
+  const candSdp = [
+    'v=0', 'o=- 1 2 IN IP4 127.0.0.1', 's=-', 't=0 0',
+    'm=application 9 UDP/DTLS/SCTP webrtc-datachannel', 'c=IN IP4 0.0.0.0',
+    'a=ice-ufrag:AbC1', 'a=ice-pwd:abcdefghijklmnopqrstuv',
+    'a=fingerprint:sha-256 ' + Array(32).fill('AB').join(':'),
+    'a=setup:actpass', 'a=mid:0', 'a=sctp-port:5000', 'a=max-message-size:262144',
+    'a=candidate:1 1 udp 2113937151 192.168.1.10 51234 typ host generation 0',
+    '',
+  ].join('\r\n');
+  class FakePc extends EventTarget {
+    iceGatheringState = 'gathering';
+    localDescription: { sdp: string } | null = null;
+    emitCandidate(candidate: string | null) {
+      const e = new Event('icecandidate') as Event & { candidate: unknown };
+      e.candidate = candidate === null ? null : { candidate };
+      this.dispatchEvent(e);
+    }
+  }
+  const asPc = (pc: FakePc) => pc as unknown as RTCPeerConnection;
+
+  it('候補ゼロのSDPは発行前にエラーになる', () => {
+    expect(countIceCandidates('v=0\r\na=ice-ufrag:AbC1\r\n')).toBe(0);
+    expect(() => assertIceCandidates('v=0\r\n')).toThrow('接続候補を取得できませんでした');
+    expect(() => assertIceCandidates(candSdp)).not.toThrow();
+  });
+  it('候補ありならv2短縮コードになる', async () => {
+    const code = await encodeSignal({ v: 1, kind: 'offer', sdp: stripSdp(candSdp) });
+    expect(code.startsWith('TIMS2.')).toBe(true);
+  });
+  it('上限まで候補ゼロなら0を返す（呼び出し側でエラー）', async () => {
+    const pc = new FakePc();
+    await expect(waitForIceGathering(asPc(pc), 60, 20)).resolves.toBe(0);
+  });
+  it('候補が入れば猶予後に上限を待たず返す', async () => {
+    const pc = new FakePc();
+    const started = Date.now();
+    const waiting = waitForIceGathering(asPc(pc), 5000, 40);
+    pc.emitCandidate('candidate:1 1 udp 2113937151 192.168.1.10 51234 typ host');
+    await expect(waiting).resolves.toBe(1);
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+  it('収集完了通知で即返す／完了済みSDPの候補を数える', async () => {
+    const pc = new FakePc();
+    const waiting = waitForIceGathering(asPc(pc), 5000, 40);
+    pc.emitCandidate('candidate:1 1 udp 2113937151 192.168.1.10 51234 typ host');
+    pc.emitCandidate(null);
+    await expect(waiting).resolves.toBe(1);
+    const done = new FakePc();
+    done.iceGatheringState = 'complete';
+    done.localDescription = { sdp: candSdp };
+    await expect(waitForIceGathering(asPc(done), 5000, 40)).resolves.toBe(1);
   });
 });
