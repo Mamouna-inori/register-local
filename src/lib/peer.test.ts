@@ -135,3 +135,17 @@ describe('子機オーバーレイと操作転送', () => {
     store.setRemoteDb(null);
   });
 });
+
+describe('切断告知', () => {
+  it('予期せぬ切断は告知が残り、確認で消える。意図的な切断では出ない', async () => {
+    const peer = await import('./peer');
+    peer.disconnectChild('切断しました。自分のデータ表示に戻りました');
+    expect(peer.getPeerState().disconnectNotice).toBe('');
+    const seq = peer.getPeerState().disconnectSeq;
+    peer.disconnectChild('親機との接続が切れました。自分のデータ表示に戻りました。再ペアリングしてください', true);
+    expect(peer.getPeerState().disconnectNotice).toContain('接続が切れました');
+    expect(peer.getPeerState().disconnectSeq).toBe(seq + 1);
+    peer.clearDisconnectNotice();
+    expect(peer.getPeerState().disconnectNotice).toBe('');
+  });
+});

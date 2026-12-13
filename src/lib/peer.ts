@@ -28,9 +28,15 @@ export interface PeerState {
   pendingCount: number;
   status: string;
   error: string;
+  /** 予期せぬ切断の告知（全画面赤帯＋下部表示。確認操作で消えるまで残る） */
+  disconnectNotice: string;
+  /** 切断告知の通し番号（エラー音を1回だけ鳴らす判定用） */
+  disconnectSeq: number;
+  /** 切断告知の種別（子機/サーバーは全画面表示、親機は赤帯のみ） */
+  disconnectKind: '' | 'child' | 'server' | 'host';
 }
 
-let state: PeerState = { role: 'none', peerCount: 0, pendingCount: 0, status: '', error: '' };
+let state: PeerState = { role: 'none', peerCount: 0, pendingCount: 0, status: '', error: '', disconnectNotice: '', disconnectSeq: 0, disconnectKind: '' };
 const listeners = new Set<() => void>();
 export function getPeerState(): PeerState { return state; }
 export function subscribePeer(l: () => void): () => void {
@@ -40,6 +46,19 @@ export function subscribePeer(l: () => void): () => void {
 function setState(patch: Partial<PeerState>) {
   state = { ...state, ...patch };
   for (const l of listeners) l();
+}
+/** 予期せぬ切断を告知する（意図的な切断操作では呼ばない） */
+function announceDisconnect(message: string, kind: PeerState['disconnectKind']) {
+  setState({
+    disconnectNotice: message,
+    disconnectSeq: state.disconnectSeq + 1,
+    disconnectKind: kind,
+    status: message,
+  });
+}
+/** 切断告知を確認して閉じる（赤帯の「確認」ボタン） */
+export function clearDisconnectNotice() {
+  if (state.disconnectNotice) setState({ disconnectNotice: '', disconnectKind: '' });
 }
 
 // ---- シグナリングコードの符号化（SDPをgzip圧縮＋base64url） ----
@@ -227,17 +246,17 @@ function startHeartbeat() {
     if (state.role === 'host') {
       for (const p of [...hostPeers.values()]) {
         if (!p.connected || !p.channel) continue;
-        if (now - p.lastSeen > 20000) { closeHostPeer(p.id, true); continue; }
+        if (now - p.lastSeen > 12000) { closeHostPeer(p.id, true); continue; }
         sendRaw(p.channel, JSON.stringify({ t: 'ping' }));
       }
     } else if ((state.role === 'child') && childChannel) {
-      if (now - childLastSeen > 20000) {
-        disconnectChild('親機との接続が切れました。再ペアリングしてください');
+      if (now - childLastSeen > 12000) {
+        disconnectChild('親機との接続が切れました。自分のデータ表示に戻りました。再ペアリングしてください', true);
         return;
       }
       sendRaw(childChannel, JSON.stringify({ t: 'ping' }));
     }
-  }, 5000);
+  }, 3000);
 }
 function stopHeartbeatIfIdle() {
   if (state.role === 'none' && heartbeatTimer) {
@@ -261,7 +280,7 @@ export async function hostCreateOfferCode(): Promise<string> {
     peer.connected = true;
     peer.lastSeen = Date.now();
     refreshHostState();
-    setState({ status: '子機が接続しました', error: '' });
+    setState({ status: '子機が接続しました', error: '', disconnectNotice: '', disconnectKind: '' });
     void broadcastSnapshot();
   };
   channel.onclose = () => closeHostPeer(id, true);
@@ -327,18 +346,24 @@ export async function hostAcceptAnswerCode(code: string): Promise<void> {
 function closeHostPeer(id: string, announce: boolean) {
   const peer = hostPeers.get(id);
   if (!peer) return;
+  const wasConnected = peer.connected;
   hostPeers.delete(id);
   try { peer.channel?.close(); } catch { /* ignore */ }
   try { peer.pc.close(); } catch { /* ignore */ }
   if (hostPeers.size === 0) {
     unsubscribeStore?.();
     unsubscribeStore = null;
-    setState({ role: 'none', peerCount: 0, pendingCount: 0,
-      status: announce ? '子機との接続が切れました' : '' });
+    setState({ role: 'none', peerCount: 0, pendingCount: 0, status: '' });
+    if (announce && wasConnected) {
+      announceDisconnect('子機との接続が切れました（接続中の子機は0台です）', 'host');
+    }
     stopHeartbeatIfIdle();
   } else {
     refreshHostState();
-    if (announce) setState({ status: '子機1台との接続が切れました' });
+    if (announce && wasConnected) {
+      const rest = [...hostPeers.values()].filter((p) => p.connected).length;
+      announceDisconnect(`子機1台との接続が切れました（接続中の子機は残り${rest}台です）`, 'host');
+    }
   }
 }
 export function hostDisconnectAll() {
@@ -360,7 +385,7 @@ export async function childJoinWithOfferCode(code: string): Promise<string> {
     childChannel = e.channel;
     childChannel.onopen = () => {
       childLastSeen = Date.now();
-      setState({ role: 'child', peerCount: 1, status: '親機に接続しました', error: '' });
+      setState({ role: 'child', peerCount: 1, status: '親機に接続しました', error: '', disconnectNotice: '', disconnectKind: '' });
       setOpSender((op) => {
         if (childChannel) sendRaw(childChannel, JSON.stringify({ t: 'op', op }));
       });
@@ -368,7 +393,7 @@ export async function childJoinWithOfferCode(code: string): Promise<string> {
     };
     childChannel.onclose = () => {
       if (state.role === 'child') {
-        disconnectChild('親機との接続が切れました。再ペアリングしてください');
+        disconnectChild('親機との接続が切れました。自分のデータ表示に戻りました。再ペアリングしてください', true);
       }
     };
     childChannel.onmessage = (ev) => {
@@ -381,7 +406,7 @@ export async function childJoinWithOfferCode(code: string): Promise<string> {
   pc.onconnectionstatechange = () => {
     if ((pc.connectionState === 'failed' || pc.connectionState === 'closed') &&
         state.role === 'child') {
-      disconnectChild('親機との接続が切れました。再ペアリングしてください');
+      disconnectChild('親機との接続が切れました。自分のデータ表示に戻りました。再ペアリングしてください', true);
     }
   };
   await pc.setRemoteDescription({ type: 'offer', sdp: payload.sdp });
@@ -409,12 +434,12 @@ async function handleChildMessage(text: string) {
       if (!ok) throw new Error('snapshot parse failed');
     } catch {
       // 壊れたスナップショットで真っ黒にせず、切断して自分のデータへ戻す
-      disconnectChild('親機データの受信に失敗しました。自分のデータ表示に戻りました。再ペアリングしてください');
+      disconnectChild('親機データの受信に失敗しました。自分のデータ表示に戻りました。再ペアリングしてください', true);
     }
   }
 }
 
-export function disconnectChild(message: string) {
+export function disconnectChild(message: string, unexpected = false) {
   setOpSender(null);
   try { childChannel?.close(); } catch { /* ignore */ }
   try { childPc?.close(); } catch { /* ignore */ }
@@ -424,6 +449,7 @@ export function disconnectChild(message: string) {
   if (state.role === 'child' || message) {
     setState({ role: 'none', peerCount: 0, pendingCount: 0, status: message, error: '' });
   }
+  if (unexpected && message) announceDisconnect(message, 'child');
   stopHeartbeatIfIdle();
 }
 
@@ -437,6 +463,7 @@ interface ServerSession {
   pendingOps: SyncOp[];
   commitTimer: ReturnType<typeof setTimeout> | null;
   polling: boolean;
+  outageAnnounced: boolean;
   unsubscribe: (() => void) | null;
 }
 let serverSession: ServerSession | null = null;
@@ -456,7 +483,7 @@ export async function serverConnect(baseUrl: string, code: string): Promise<void
   const url = baseUrl.replace(/\/+$/, '');
   serverSession = {
     baseUrl: url, code: code.trim(), rev: -1, pendingOps: [],
-    commitTimer: null, polling: true, unsubscribe: null,
+    commitTimer: null, polling: true, outageAnnounced: false, unsubscribe: null,
   };
   let res: Response;
   try {
@@ -482,7 +509,7 @@ export async function serverConnect(baseUrl: string, code: string): Promise<void
   serverSession.unsubscribe = subscribeStore(() => {
     if (serverSession && serverSession.pendingOps.length > 0) scheduleServerCommit();
   });
-  setState({ role: 'server-child', peerCount: 1, status: '親機サーバーに接続しました', error: '' });
+  setState({ role: 'server-child', peerCount: 1, status: '親機サーバーに接続しました', error: '', disconnectNotice: '', disconnectKind: '' });
   void serverPollLoop();
 }
 
@@ -540,7 +567,7 @@ async function serverPollLoop() {
       const res = await serverFetch(`/api/state?since=${session.rev}&wait=25`);
       if (serverSession !== session) return;
       if (res.status === 401) {
-        serverDisconnect('ペアリングコードが無効になりました。再接続してください');
+        serverDisconnect('親機サーバーとの接続が切れました（ペアリングコードが無効になりました）。自分のデータ表示に戻りました。再接続してください', true);
         return;
       }
       if (!res.ok) throw new Error(String(res.status));
@@ -552,16 +579,26 @@ async function serverPollLoop() {
         // 自分の未送信操作がある間は上書きせず、コミット競合解決に任せる
         scheduleServerCommit();
       }
-      if (state.error) setState({ error: '' });
+      if (session.outageAnnounced) {
+        session.outageAnnounced = false;
+        setState({ error: '', disconnectNotice: '', disconnectKind: '', status: '親機サーバーに再接続しました' });
+      } else if (state.error) setState({ error: '' });
     } catch {
       if (serverSession !== session) return;
-      setState({ error: '親機サーバーとの接続が切れています。再接続を試みています…' });
+      const msg = '親機サーバーとの接続が切れています。再接続を試みています…（書き込みは送信待ちになります）';
+      if (!session.outageAnnounced) {
+        session.outageAnnounced = true;
+        setState({ error: msg });
+        announceDisconnect(msg, 'server');
+      } else {
+        setState({ error: msg });
+      }
       await new Promise((r) => setTimeout(r, 3000));
     }
   }
 }
 
-export function serverDisconnect(message: string) {
+export function serverDisconnect(message: string, unexpected = false) {
   const session = serverSession;
   if (session) {
     session.polling = false;
@@ -574,6 +611,16 @@ export function serverDisconnect(message: string) {
     setRemoteDb(null);
     setState({ role: 'none', peerCount: 0, pendingCount: 0, status: message, error: '' });
   }
+  if (unexpected && message) announceDisconnect(message, 'server');
+}
+
+/** サーバー方式: 切断画面の「再接続」用。保存済みURL/コードでつなぎ直す */
+export async function serverReconnect(): Promise<void> {
+  const session = serverSession;
+  if (!session) throw new Error('再接続先がありません。端末連携から接続し直してください');
+  const { baseUrl, code } = session;
+  serverDisconnect('');
+  await serverConnect(baseUrl, code);
 }
 
 /** サーバー方式: この端末のローカルDBをサーバーへ送って正にする（移行用） */

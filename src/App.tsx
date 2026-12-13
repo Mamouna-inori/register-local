@@ -59,7 +59,7 @@ import {
 import {
   childJoinWithOfferCode, disconnectChild, getPeerState, hostAcceptAnswerCode,
   hostCreateOfferCode, hostDisconnectAll, serverConnect, serverDisconnect,
-  serverUploadLocalDb, subscribePeer,
+  serverUploadLocalDb, subscribePeer, clearDisconnectNotice, serverReconnect,
 } from './lib/peer';
 // 親機サーバーの実ファイル内容を埋め込み、アプリからDLできるようにする
 // （Pages配信でも確実に取得でき、リポジトリの server.mjs と常に一致する）
@@ -2433,6 +2433,8 @@ function EventScreen(props: {
 // 進め、進捗は黒地白罫線表で現在行を黄色にして示す。設定方法の長文も
 // 話題別画面に分けて1画面に詰め込まない。
 type PeerView = 'select' | 'host' | 'child' | 'server' | 'guide';
+// 端末連携を開いた入口。初期選択から開いた場合は親機を選べない（下記）
+type PeerOrigin = 'setup' | 'menu';
 type GuideTopic = 'host' | 'child' | 'server' | 'notes';
 
 const PEER_VIEW_OPTIONS: { id: Exclude<PeerView, 'select'>; label: string; desc: string }[] = [
@@ -2611,14 +2613,15 @@ function downloadServerFile() {
   URL.revokeObjectURL(url);
 }
 
-function PeerScreen(props: { onClose: () => void; onNotice: (s: string) => void }) {
+function PeerScreen(props: { origin: PeerOrigin; onClose: () => void; onNotice: (s: string) => void; initialView?: PeerView }) {
   const [, setTick] = useState(0);
   useEffect(() => subscribePeer(() => setTick((t) => t + 1)), []);
   const peer = getPeerState();
   // 接続中なら、その役割の画面から開く（切断・追加の導線に直行できる）
   const [view, setView] = useState<PeerView>(() => {
     const r = getPeerState().role;
-    return r === 'host' ? 'host' : r === 'child' ? 'child' : r === 'server-child' ? 'server' : 'select';
+    return r === 'host' ? 'host' : r === 'child' ? 'child' : r === 'server-child' ? 'server'
+      : props.initialView ?? 'select';
   });
   const [pendingView, setPendingView] = useState<Exclude<PeerView, 'select'> | null>(null);
   const [guideTopic, setGuideTopic] = useState<GuideTopic | null>(null);
@@ -2713,7 +2716,11 @@ function PeerScreen(props: { onClose: () => void; onNotice: (s: string) => void 
               <Grid container spacing={1}>
                 {PEER_VIEW_OPTIONS.map((o) => {
                   const selected = pendingView === o.id;
-                  const disabled = (o.id === 'host' && (peer.role === 'child' || peer.role === 'server-child'))
+                  // 初期選択から開いた場合は親機を選べない（モード未確定のまま
+                  // この端末のデータを正にしない）。既に親機として接続中なら、
+                  // 状態表示・終了のため親機画面へは戻れる。
+                  const disabled = (o.id === 'host' && props.origin === 'setup' && peer.role !== 'host')
+                    || (o.id === 'host' && (peer.role === 'child' || peer.role === 'server-child'))
                     || (o.id === 'child' && peer.role === 'host')
                     || (o.id === 'server' && (peer.role === 'host' || peer.role === 'child'));
                   return (
@@ -2734,6 +2741,11 @@ function PeerScreen(props: { onClose: () => void; onNotice: (s: string) => void 
               <ScreenNote>
                 この端末の役割を選んでください。接続中の役割と両立しない選択は押せません
                 （先に切断してください）。
+                {props.origin === 'setup' && peer.role !== 'host' && (
+                  <>初期選択から開いた場合は、モードが確定していないため
+                  WebRTC親機は選べません（親機にする場合は、モード・イベント・
+                  ユーザーを選んでメニューから開いてください）。</>
+                )}
               </ScreenNote>
               <ConfirmGuide verb="選択後" action="次へ" />
             </Box>
@@ -3297,10 +3309,22 @@ export default function App() {
   } | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const [modeAddOpen, setModeAddOpen] = useState(false);
-  const [peerOpen, setPeerOpen] = useState(false);
+  // 端末連携の入口（初期選択／メニュー）。nullで閉じている。
+  // 初期選択から開いた場合は親機モードを選べない。
+  const [peerOrigin, setPeerOrigin] = useState<PeerOrigin | null>(null);
+  const [peerInitialView, setPeerInitialView] = useState<PeerView | undefined>(undefined);
+  const peerOpen = peerOrigin !== null;
   const [, setPeerTick] = useState(0);
   useEffect(() => subscribePeer(() => setPeerTick((t) => t + 1)), []);
   const peerState = getPeerState();
+  // 予期せぬ切断の告知が出たらエラー音（3回）を1回鳴らす
+  const lastDisconnectSeq = useRef(0);
+  useEffect(() => {
+    if (peerState.disconnectSeq > lastDisconnectSeq.current) {
+      lastDisconnectSeq.current = peerState.disconnectSeq;
+      requestErrorBeep();
+    }
+  }, [peerState.disconnectSeq]);
 
   useWakeLock(wakeLock);
 
@@ -3701,7 +3725,7 @@ export default function App() {
               <Grid size={{ xs: 12, sm: 4 }}>
                 <Button
                   className="tchoice-btn tmode-btn"
-                  onClick={() => blinkThen(() => setPeerOpen(true))}
+                  onClick={() => blinkThen(() => setPeerOrigin('setup'))}
                 >
                   端末連携
                 </Button>
@@ -3877,7 +3901,7 @@ export default function App() {
         {effectiveStep === 'event' && <PageNav pager={setupEventPager} />}
         <Box sx={{ flex: 1 }} />
         {effectiveStep === 'mode' && (
-          <Button onClick={() => blinkThen(() => setPeerOpen(true))}>端末連携</Button>
+          <Button onClick={() => blinkThen(() => setPeerOrigin('setup'))}>端末連携</Button>
         )}
         {effectiveStep === 'user' && (
           <Button onClick={() => openUserManage('user')}>ユーザー管理</Button>
@@ -3910,10 +3934,16 @@ export default function App() {
         ? 'レジ金不足　予備金を投入してください'
         : ''
     : '';
-  const noticeIsError = /足りません|できません|エラー/.test(notice) || Boolean(stateError);
+  const noticeIsError = /足りません|できません|エラー/.test(notice) || Boolean(stateError) || Boolean(peerState.disconnectNotice);
   const storageWarning = getStorageWarning();
   // 10-300形風: 灰色表示行の中に状態ラベル（正常=緑地）
-  const syncLabel = peerState.role === 'host'
+  const syncLabel = peerState.disconnectNotice && peerState.role === 'none'
+    ? { text: '切断（自分のデータ）', cls: 'tmsg-label tmsg-label-error' }
+    : peerState.disconnectNotice && peerState.role === 'server-child'
+      ? { text: 'サーバー切断・再接続中', cls: 'tmsg-label tmsg-label-error' }
+      : peerState.disconnectNotice && peerState.role === 'host'
+        ? { text: `親機（子機${peerState.peerCount}台・切断あり）`, cls: 'tmsg-label tmsg-label-error' }
+        : peerState.role === 'host'
     ? { text: `親機（子機${peerState.peerCount}台）`, cls: 'tmsg-label' }
     : peerState.role === 'child'
       ? { text: '子機（親機接続中）', cls: 'tmsg-label' }
@@ -3945,7 +3975,7 @@ export default function App() {
       setUserManageOpen(false);
       setUserNameScreen(null);
       setModeAddOpen(false);
-      setPeerOpen(false);
+      setPeerOrigin(null);
       setSetupStep(null);
       setSetupFromMenu(false);
       setSetupEventOnly(false);
@@ -3972,7 +4002,7 @@ export default function App() {
       </Button>
       <Box className="tmsg-area" role="status" aria-live="polite">
         <Box className={noticeIsError ? 'tmsg-row tmsg-row-error' : 'tmsg-row'}>
-          {notice || stateError}
+          {peerState.disconnectNotice || notice || stateError}
         </Box>
         <Box className="tmsg-row">
           <span className={syncLabel.cls}>{syncLabel.text}</span>
@@ -4088,7 +4118,7 @@ export default function App() {
               { label: '履歴', onClick: () => setTab('history') },
               { label: '集計・精算', onClick: () => { summaryPagerRaw.setPage(0); setTab('summary'); } },
               { label: 'ユーザー管理', onClick: () => openUserManage('menu') },
-              { label: '端末連携', onClick: () => setPeerOpen(true) },
+              { label: '端末連携', onClick: () => setPeerOrigin('menu') },
               {
                 label: 'イベント選択',
                 onClick: () => { setSetupFromMenu(true); setSetupEventOnly(true); setSetupStep('event'); },
@@ -4644,7 +4674,7 @@ export default function App() {
   const renderSubScreen = () => (
     <>
   {peerOpen && (
-    <PeerScreen onClose={() => setPeerOpen(false)} onNotice={setNotice} />
+    <PeerScreen origin={peerOrigin ?? 'menu'} initialView={peerInitialView} onClose={() => { setPeerOrigin(null); setPeerInitialView(undefined); }} onNotice={setNotice} />
   )}
   {confirmOpen && user && eventId && (
     <CartConfirmScreen
@@ -5047,7 +5077,42 @@ export default function App() {
         </Box>
         )}
         {/* 本文領域（サブ画面は全画面遷移） */}
-        {subScreenOpen ? (
+        {peerState.disconnectNotice && !peerOpen &&
+          (peerState.disconnectKind === 'child' || peerState.disconnectKind === 'server') ? (
+          <Box data-scan-screen="disconnect" sx={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+            <ScreenTitleRow code="C07CD" title="接続切断" />
+            <ScreenBody>
+              <Alert severity="error" sx={{ mb: 1 }}>接続が切れました</Alert>
+              <Typography>{peerState.disconnectNotice}</Typography>
+              <Typography sx={{ mt: 1 }}>
+                {peerState.disconnectKind === 'server'
+                  ? '再接続を試みています。「再接続」で今すぐつなぎ直すか、自分のデータで続けてください。'
+                  : '再接続するには「再接続」を押して、親機の接続コードを読み取ってください。'}
+              </Typography>
+            </ScreenBody>
+            <ScreenNote>※再接続する場合は「再接続」を押してください。</ScreenNote>
+            <ScreenActions>
+              <Button onClick={() => {
+                if (peerState.disconnectKind === 'server') {
+                  serverDisconnect('切断しました。自分のデータ表示に戻りました');
+                }
+                clearDisconnectNotice();
+              }}>自分のデータで続ける</Button>
+              <Button
+                variant="contained" className="tbtn-set-blink"
+                onClick={() => {
+                  if (peerState.disconnectKind === 'server') {
+                    void serverReconnect().catch(() => { /* 告知は残る */ });
+                  } else {
+                    clearDisconnectNotice();
+                    setPeerInitialView('child');
+                    setPeerOrigin(setupComplete ? 'menu' : 'setup');
+                  }
+                }}
+              >再接続</Button>
+            </ScreenActions>
+          </Box>
+        ) : subScreenOpen ? (
           <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>{renderSubScreen()}</Box>
         ) : (
           <>
@@ -5058,6 +5123,17 @@ export default function App() {
           </>
         )}
         </ScanTransition>
+        {peerState.disconnectNotice && peerState.disconnectKind === 'host' && (
+          <Box className="talert talert-error tdisconnect-band" role="alert">
+            <Box className="talert-body">{peerState.disconnectNotice}</Box>
+            {!peerOpen && (
+              <Button onClick={() => setPeerOrigin(setupComplete ? 'menu' : 'setup')}>
+                端末連携
+              </Button>
+            )}
+            <Button onClick={() => clearDisconnectNotice()}>確認</Button>
+          </Box>
+        )}
         {renderBottomBand()}
       </Box>
     </Box>
