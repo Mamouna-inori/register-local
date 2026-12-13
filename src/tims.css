@@ -8,7 +8,7 @@
   --yellow:#fffb3c; --red:#ff403c;
   --blue:#365e79; --blue-hover:#365e79; --blue-pressed:#31556a;
   --selected-bg:#fff6c3; --selected-text:#000;
-  --font:"MS Gothic","ＭＳ ゴシック","DotGothic16","Hiragino Kaku Gothic ProN",sans-serif;
+  --font:"DotGothic16","MS Gothic","ＭＳ ゴシック","Hiragino Kaku Gothic ProN",sans-serif;
 }
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;height:100%}
