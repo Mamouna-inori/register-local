@@ -2422,11 +2422,61 @@ function EventScreen(props: {
 // ---- 端末連携（ローカル版のみ） ----
 // 方式A WebRTC手動ペアリング（サーバー不要）／方式B 親機サーバー（server.mjs）。
 // どちらも子機の書き込みは親側で直列適用され、子機のlocalStorageは上書きされない。
+//
+// 画面構成（2026-12-13再設計）: 会計画面（レジ→数量→確認→金種→お釣り）と
+// 同じく「1画面1目的」で分ける。最初に方式と役割を選び（選択画面様式:
+// 格子＋選択→次へ点滅、注記は格子直下）、選んだ役割の画面だけを表示する
+// （親機・子機セクションの同居は廃止）。各役割は手順を段階ごとに1画面ずつ
+// 進め、進捗は黒地白罫線表で現在行を黄色にして示す。設定方法の長文も
+// 話題別画面に分けて1画面に詰め込まない。
+type PeerView = 'select' | 'host' | 'child' | 'server' | 'guide';
+type GuideTopic = 'host' | 'child' | 'server' | 'notes';
+
+const PEER_VIEW_OPTIONS: { id: Exclude<PeerView, 'select'>; label: string; desc: string }[] = [
+  { id: 'host', label: 'WebRTC 親機', desc: 'この端末のデータが正' },
+  { id: 'child', label: 'WebRTC 子機', desc: '親機のデータを表示・操作' },
+  { id: 'server', label: '親機サーバーへ接続', desc: 'サーバーのデータが正' },
+  { id: 'guide', label: '設定方法', desc: '手順と推奨構成' },
+];
+
+const GUIDE_TOPICS: { id: GuideTopic; label: string; desc: string }[] = [
+  { id: 'host', label: 'WebRTC 親機の手順', desc: 'コード発行から接続まで' },
+  { id: 'child', label: 'WebRTC 子機の手順', desc: 'コード受け取りから接続まで' },
+  { id: 'server', label: '親機サーバーの設定', desc: '起動と子機の接続' },
+  { id: 'notes', label: '回線と注意', desc: '文化祭での推奨構成' },
+];
+
+/** 手順表: 現在の段階の行を黄色（選択セル様式）で示す */
+function PeerSteps(props: { steps: string[]; current: number }) {
+  return (
+    <table className="ttable tpeer-steps" aria-label="手順">
+      <tbody>
+        {props.steps.map((s, i) => (
+          <tr key={s} className={i + 1 === props.current ? 'tpeer-step-current' : undefined}>
+            <th className="tpeer-step-no">{i + 1}</th>
+            <td>{s}{i + 1 < props.current ? '（済）' : ''}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
 function PeerScreen(props: { onClose: () => void; onNotice: (s: string) => void }) {
   const [, setTick] = useState(0);
   useEffect(() => subscribePeer(() => setTick((t) => t + 1)), []);
   const peer = getPeerState();
-  const [method, setMethod] = useState<'webrtc' | 'server'>('webrtc');
+  // 接続中なら、その役割の画面から開く（切断・追加の導線に直行できる）
+  const [view, setView] = useState<PeerView>(() => {
+    const r = getPeerState().role;
+    return r === 'host' ? 'host' : r === 'child' ? 'child' : r === 'server-child' ? 'server' : 'select';
+  });
+  const [pendingView, setPendingView] = useState<Exclude<PeerView, 'select'> | null>(null);
+  const [guideTopic, setGuideTopic] = useState<GuideTopic | null>(null);
+  const [pendingGuide, setPendingGuide] = useState<GuideTopic | null>(null);
+  // 段階: 親機 1発行→2渡す→3応答貼付→4完了／子機 1貼付→2生成・渡す→3接続待ち・完了
+  const [hostStep, setHostStep] = useState(() => (getPeerState().role === 'host' ? 4 : 1));
+  const [childStep, setChildStep] = useState(() => (getPeerState().role === 'child' ? 3 : 1));
   const [offerCode, setOfferCode] = useState('');
   const [answerInput, setAnswerInput] = useState('');
   const [offerInput, setOfferInput] = useState('');
@@ -2453,135 +2503,339 @@ function PeerScreen(props: { onClose: () => void; onNotice: (s: string) => void 
       setLocalError('コピーできませんでした。長押し等で選択してコピーしてください');
     }
   };
+  // 画面内の段階・役割切替も遷移として走査ラグを出す
+  const goView = (v: PeerView) => { setLocalError(''); setView(v); triggerScanTransition(); };
+  const goHostStep = (n: number) => { setHostStep(n); triggerScanTransition(); };
+  const goChildStep = (n: number) => { setChildStep(n); triggerScanTransition(); };
+
   const roleLabel = peer.role === 'host'
     ? `親機（子機${peer.peerCount}台接続中${peer.pendingCount ? `・接続待ち${peer.pendingCount}枠` : ''}）`
     : peer.role === 'child' ? '子機（親機に接続中）'
     : peer.role === 'server-child' ? '子機（親機サーバーに接続中）'
     : '未接続（この端末のデータ）';
+  const title = view === 'host' ? '端末連携 親機'
+    : view === 'child' ? '端末連携 子機'
+    : view === 'server' ? '端末連携 サーバー接続'
+    : view === 'guide' ? '端末連携 設定方法'
+    : '端末連携';
 
-  return (
-    <FullScreen code="C07CC" title="端末連携" trackDirty={false} onClose={props.onClose}>
-      <ScreenBody>
-        <div className="tpeer-scroll">
-          <table className="ttable tpeer-status">
-            <tbody>
-              <tr><th>状態</th><td>{roleLabel}</td></tr>
-              {peer.status && <tr><th>案内</th><td>{peer.status}</td></tr>}
-            </tbody>
-          </table>
-          {(localError || peer.error) && (
-            <Alert severity="error" sx={{ mt: 1 }}>{localError || peer.error}</Alert>
-          )}
-          <Box className="tpeer-method-row">
-            <Button
-              className={method === 'webrtc' ? 'tbtn-selected' : undefined}
-              aria-pressed={method === 'webrtc'}
-              onClick={() => setMethod('webrtc')}
-            >WebRTC手動ペアリング</Button>
-            <Button
-              className={method === 'server' ? 'tbtn-selected' : undefined}
-              aria-pressed={method === 'server'}
-              onClick={() => setMethod('server')}
-            >親機サーバー</Button>
-          </Box>
+  const statusTable = (
+    <table className="ttable tpeer-status">
+      <tbody>
+        <tr><th>状態</th><td>{roleLabel}</td></tr>
+        {peer.status && <tr><th>案内</th><td>{peer.status}</td></tr>}
+      </tbody>
+    </table>
+  );
+  const errorAlert = (localError || peer.error) ? (
+    <Alert severity="error">{localError || peer.error}</Alert>
+  ) : null;
+  // 役割画面から選択画面へ戻る（画面自体は閉じないため段階戻し扱い）
+  const backToSelect = (
+    <Button className="tbtn-stage-back" onClick={() => goView('select')}>戻る</Button>
+  );
 
-          {method === 'webrtc' && (
-            <>
-              <Typography className="tpeer-head">親機（この端末のデータが正）</Typography>
-              <Box className="tpeer-btn-row">
-                <Button disabled={busy || peer.role === 'child' || peer.role === 'server-child'}
-                  onClick={() => run(async () => setOfferCode(await hostCreateOfferCode()))}>
-                  接続コードを発行
-                </Button>
-                {offerCode && (
-                  <Button onClick={() => copyText(offerCode, '接続コード')}>コードをコピー</Button>
-                )}
-                {peer.role === 'host' && (
-                  <Button color="error" onClick={() => { hostDisconnectAll(); setOfferCode(''); }}>
-                    親機を終了
-                  </Button>
-                )}
-              </Box>
-              {offerCode && (
-                <textarea className="tpeer-code" readOnly value={offerCode} rows={3}
-                  aria-label="接続コード（子機へ渡す）" onFocus={(e) => e.target.select()} />
-              )}
-              <textarea className="tpeer-code" value={answerInput} rows={2}
-                aria-label="応答コード（子機から受け取る）"
-                placeholder="子機の応答コードをここに貼り付け"
-                onChange={(e) => setAnswerInput(e.target.value)} />
-              <Box className="tpeer-btn-row">
-                <Button disabled={busy || !answerInput.trim()}
-                  onClick={() => run(async () => {
-                    await hostAcceptAnswerCode(answerInput);
-                    setAnswerInput('');
-                  })}>
-                  応答コードで接続
-                </Button>
-              </Box>
-              <Typography className="tpeer-head">子機（親機のデータを表示・操作）</Typography>
-              <textarea className="tpeer-code" value={offerInput} rows={2}
-                aria-label="接続コード（親機から受け取る）"
-                placeholder="親機の接続コードをここに貼り付け"
-                onChange={(e) => setOfferInput(e.target.value)} />
-              <Box className="tpeer-btn-row">
-                <Button disabled={busy || !offerInput.trim() || peer.role === 'host'}
-                  onClick={() => run(async () => setAnswerCode(await childJoinWithOfferCode(offerInput)))}>
-                  応答コードを生成
-                </Button>
-                {answerCode && (
-                  <Button onClick={() => copyText(answerCode, '応答コード')}>コードをコピー</Button>
-                )}
-                {peer.role === 'child' && (
-                  <Button color="error" onClick={() => disconnectChild('切断しました。自分のデータ表示に戻りました')}>
-                    切断
-                  </Button>
-                )}
-              </Box>
-              {answerCode && (
-                <textarea className="tpeer-code" readOnly value={answerCode} rows={3}
-                  aria-label="応答コード（親機へ渡す）" onFocus={(e) => e.target.select()} />
-              )}
+  // ---------- 方式・役割の選択 ----------
+  if (view === 'select') {
+    return (
+      <FullScreen code="C07CC" title={title} trackDirty={false} onClose={props.onClose}>
+        <ScreenBody>
+          <div className="tpeer-layout">
+            {statusTable}
+            {errorAlert}
+            <Box className="tsetup-unit">
+              <Grid container spacing={1}>
+                {PEER_VIEW_OPTIONS.map((o) => {
+                  const selected = pendingView === o.id;
+                  const disabled = (o.id === 'host' && (peer.role === 'child' || peer.role === 'server-child'))
+                    || (o.id === 'child' && peer.role === 'host')
+                    || (o.id === 'server' && (peer.role === 'host' || peer.role === 'child'));
+                  return (
+                    <Grid key={o.id} size={{ xs: 12, sm: 6 }}>
+                      <Button
+                        className={selected ? 'tchoice-btn tpeer-choice tbtn-immediate tbtn-selected' : 'tchoice-btn tpeer-choice tbtn-immediate'}
+                        aria-pressed={selected}
+                        disabled={disabled}
+                        onClick={() => setPendingView(selected ? null : o.id)}
+                      >
+                        <span>{o.label}</span>
+                        <span className="tpeer-choice-desc">{o.desc}</span>
+                      </Button>
+                    </Grid>
+                  );
+                })}
+              </Grid>
               <ScreenNote>
-                手順：親機で接続コードを発行→子機に渡す（コピーしてメッセージ等で送信）→
-                子機で応答コードを生成→親機に渡して接続。子機を増やす場合は台数分繰り返してください。
-                コードを知る端末だけが接続でき、データは端末間を直接流れます。
-                つながらない場合は、親機スマホのテザリング／同一Wi-Fiに子機をつなぐと確実です
-                （モバイル回線同士は対称NAT等で直接経路が無いことがあります）。
-                切断したら再ペアリングが必要です。子機自身のデータは上書きされません。
+                この端末の役割を選んでください。接続中の役割と両立しない選択は押せません
+                （先に切断してください）。
               </ScreenNote>
-            </>
-          )}
+              <ConfirmGuide verb="選択後" action="次へ" />
+            </Box>
+          </div>
+        </ScreenBody>
+        <ScreenActions>
+          <Button onClick={props.onClose}>戻る</Button>
+          <Box sx={{ flex: 1 }} />
+          <Button
+            className={pendingView ? 'tbtn-set-blink' : undefined}
+            disabled={!pendingView}
+            onClick={() => pendingView && goView(pendingView)}
+          >
+            次へ
+          </Button>
+        </ScreenActions>
+      </FullScreen>
+    );
+  }
 
-          {method === 'server' && (
-            <>
-              <Typography className="tpeer-head">親機サーバーへ接続（サーバーのデータが正）</Typography>
-              <Box className="tpeer-field-row">
-                <span>URL</span>
-                <input className="tpeer-input" value={serverUrl}
-                  aria-label="親機サーバーURL"
-                  onChange={(e) => setServerUrl(e.target.value)} />
-              </Box>
-              <Box className="tpeer-field-row">
-                <span>コード</span>
-                <input className="tpeer-input" value={serverCode} inputMode="numeric"
-                  aria-label="ペアリングコード" placeholder="親機画面に表示される6桁"
-                  onChange={(e) => setServerCode(e.target.value)} />
-              </Box>
-              <Box className="tpeer-btn-row">
-                {peer.role !== 'server-child' ? (
-                  <Button disabled={busy || !serverUrl.trim() || !serverCode.trim()}
-                    onClick={() => run(async () => serverConnect(serverUrl.trim(), serverCode))}>
-                    接続
+  // ---------- WebRTC 親機 ----------
+  if (view === 'host') {
+    const steps = ['接続コードを発行する', '子機へ接続コードを渡す', '子機の応答コードを貼り付ける', '接続完了'];
+    return (
+      <FullScreen code="C07CC" title={title} trackDirty={false} onClose={props.onClose}>
+        <ScreenBody>
+          <div className="tpeer-layout">
+            {statusTable}
+            <PeerSteps steps={steps} current={hostStep} />
+            {errorAlert}
+            {hostStep === 1 && (
+              <>
+                <ScreenNote>
+                  この端末のデータが正になります。子機1台につき接続コードを1つ発行してください。
+                </ScreenNote>
+                <Box className="tpeer-btn-row">
+                  <Button
+                    variant="contained" className="tbtn-set-blink"
+                    disabled={busy || peer.role === 'child' || peer.role === 'server-child'}
+                    onClick={() => run(async () => {
+                      setOfferCode(await hostCreateOfferCode());
+                      goHostStep(2);
+                    })}
+                  >
+                    接続コードを発行
                   </Button>
-                ) : (
-                  <Button color="error"
-                    onClick={() => serverDisconnect('切断しました。自分のデータ表示に戻りました')}>
-                    切断
+                </Box>
+              </>
+            )}
+            {hostStep === 2 && (
+              <>
+                <textarea className="tpeer-code" readOnly value={offerCode} rows={5}
+                  aria-label="接続コード（子機へ渡す）" onFocus={(e) => e.target.select()} />
+                <Box className="tpeer-btn-row">
+                  <Button onClick={() => copyText(offerCode, '接続コード')}>接続コードをコピー</Button>
+                </Box>
+                <ScreenNote>
+                  コピーしてメッセージ等で子機へ送ってください。コードを知る端末だけが接続でき、
+                  データは端末間を直接流れます。
+                </ScreenNote>
+              </>
+            )}
+            {hostStep === 3 && (
+              <>
+                <textarea className="tpeer-code" value={answerInput} rows={5}
+                  aria-label="応答コード（子機から受け取る）"
+                  placeholder="子機の応答コードをここに貼り付け"
+                  onChange={(e) => setAnswerInput(e.target.value)} />
+                <ConfirmGuide verb="貼り付け後" action="応答コードで接続" />
+              </>
+            )}
+            {hostStep === 4 && (
+              <>
+                <ScreenNote>
+                  子機の書き込みはこの端末で適用され、全子機へ配信されます。
+                  子機を増やす場合は「もう1台追加」から台数分繰り返してください。
+                  切断した子機は再ペアリングが必要です。
+                </ScreenNote>
+                <Box className="tpeer-btn-row">
+                  <Button onClick={() => { setOfferCode(''); setAnswerInput(''); goHostStep(1); }}>
+                    もう1台追加
                   </Button>
-                )}
-              </Box>
-              {peer.role === 'server-child' && (
+                  {peer.role === 'host' && (
+                    <Button color="error" onClick={() => {
+                      hostDisconnectAll();
+                      setOfferCode('');
+                      setAnswerInput('');
+                      goHostStep(1);
+                    }}>
+                      親機を終了
+                    </Button>
+                  )}
+                </Box>
+              </>
+            )}
+          </div>
+        </ScreenBody>
+        <ScreenActions>
+          {hostStep === 1 || hostStep === 4 ? backToSelect : (
+            <Button className="tbtn-stage-back" onClick={() => goHostStep(hostStep - 1)}>戻る</Button>
+          )}
+          <Box sx={{ flex: 1 }} />
+          {hostStep === 2 && (
+            <Button variant="contained" className="tbtn-set-blink" onClick={() => goHostStep(3)}>
+              子機へ渡した
+            </Button>
+          )}
+          {hostStep === 3 && (
+            <Button
+              variant="contained"
+              className={answerInput.trim() ? 'tbtn-set-blink' : undefined}
+              disabled={busy || !answerInput.trim()}
+              onClick={() => run(async () => {
+                await hostAcceptAnswerCode(answerInput);
+                setAnswerInput('');
+                setOfferCode('');
+                goHostStep(4);
+              })}
+            >
+              応答コードで接続
+            </Button>
+          )}
+        </ScreenActions>
+      </FullScreen>
+    );
+  }
+
+  // ---------- WebRTC 子機 ----------
+  if (view === 'child') {
+    const steps = ['親機の接続コードを貼り付ける', '応答コードを生成して親機へ渡す', '接続完了'];
+    const connected = peer.role === 'child';
+    return (
+      <FullScreen code="C07CC" title={title} trackDirty={false} onClose={props.onClose}>
+        <ScreenBody>
+          <div className="tpeer-layout">
+            {statusTable}
+            <PeerSteps steps={steps} current={childStep} />
+            {errorAlert}
+            {childStep === 1 && (
+              <>
+                <textarea className="tpeer-code" value={offerInput} rows={5}
+                  aria-label="接続コード（親機から受け取る）"
+                  placeholder="親機の接続コードをここに貼り付け"
+                  onChange={(e) => setOfferInput(e.target.value)} />
+                <ScreenNote>
+                  親機のデータを表示・操作します。この端末自身のデータは上書きされません。
+                </ScreenNote>
+                <ConfirmGuide verb="貼り付け後" action="応答コードを生成" />
+              </>
+            )}
+            {childStep === 2 && (
+              <>
+                <textarea className="tpeer-code" readOnly value={answerCode} rows={5}
+                  aria-label="応答コード（親機へ渡す）" onFocus={(e) => e.target.select()} />
+                <Box className="tpeer-btn-row">
+                  <Button onClick={() => copyText(answerCode, '応答コード')}>応答コードをコピー</Button>
+                </Box>
+                <ScreenNote>
+                  コピーしてメッセージ等で親機へ送ってください。親機が応答コードを受け付けると接続されます。
+                </ScreenNote>
+              </>
+            )}
+            {childStep === 3 && (
+              <>
+                <ScreenNote>
+                  {connected
+                    ? '親機に接続中です。書き込みは親機で適用されます。切断すると自分のデータ表示に戻ります。'
+                    : '親機の受け付け待ちです。つながらない場合は、親機スマホのテザリング／同一Wi-Fiにこの端末をつないで、最初からやり直してください。'}
+                </ScreenNote>
+                <Box className="tpeer-btn-row">
+                  {connected ? (
+                    <Button color="error" onClick={() => {
+                      disconnectChild('切断しました。自分のデータ表示に戻りました');
+                      setOfferInput('');
+                      setAnswerCode('');
+                      goChildStep(1);
+                    }}>
+                      切断
+                    </Button>
+                  ) : (
+                    <Button onClick={() => {
+                      setOfferInput('');
+                      setAnswerCode('');
+                      goChildStep(1);
+                    }}>
+                      最初からやり直す
+                    </Button>
+                  )}
+                </Box>
+              </>
+            )}
+          </div>
+        </ScreenBody>
+        <ScreenActions>
+          {childStep === 1 || childStep === 3 ? backToSelect : (
+            <Button className="tbtn-stage-back" onClick={() => goChildStep(1)}>戻る</Button>
+          )}
+          <Box sx={{ flex: 1 }} />
+          {childStep === 1 && (
+            <Button
+              variant="contained"
+              className={offerInput.trim() ? 'tbtn-set-blink' : undefined}
+              disabled={busy || !offerInput.trim() || peer.role === 'host'}
+              onClick={() => run(async () => {
+                setAnswerCode(await childJoinWithOfferCode(offerInput));
+                goChildStep(2);
+              })}
+            >
+              応答コードを生成
+            </Button>
+          )}
+          {childStep === 2 && (
+            <Button variant="contained" className="tbtn-set-blink" onClick={() => goChildStep(3)}>
+              親機へ渡した
+            </Button>
+          )}
+        </ScreenActions>
+      </FullScreen>
+    );
+  }
+
+  // ---------- 親機サーバーへ接続 ----------
+  if (view === 'server') {
+    const connected = peer.role === 'server-child';
+    const steps = ['親機サーバーのURLとコードを入力する', '接続完了'];
+    return (
+      <FullScreen code="C07CC" title={title} trackDirty={false} onClose={props.onClose}>
+        <ScreenBody>
+          <div className="tpeer-layout">
+            {statusTable}
+            <PeerSteps steps={steps} current={connected ? 2 : 1} />
+            {errorAlert}
+            {!connected && (
+              <>
+                <table className="ttable tpeer-status">
+                  <tbody>
+                    <tr>
+                      <th>URL</th>
+                      <td>
+                        <input className="tpeer-input" value={serverUrl}
+                          aria-label="親機サーバーURL"
+                          onChange={(e) => setServerUrl(e.target.value)} />
+                      </td>
+                    </tr>
+                    <tr>
+                      <th>コード</th>
+                      <td>
+                        <input className="tpeer-input" value={serverCode} inputMode="numeric"
+                          aria-label="ペアリングコード" placeholder="親機画面に表示される6桁"
+                          onChange={(e) => setServerCode(e.target.value)} />
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+                <ScreenNote>
+                  サーバーのデータが正になります。httpsのページからはhttpのLANサーバーへ
+                  直接つなげないため、子機は親機URL（http://親機IP:8787/）から開いてください。
+                  起動方法は「設定方法」を参照してください。
+                </ScreenNote>
+                <ConfirmGuide action="接続" />
+              </>
+            )}
+            {connected && (
+              <>
+                <ScreenNote>
+                  書き込みはサーバーで適用されます。既存データの移行は下のボタンで行ってください。
+                  切断すると自分のデータ表示に戻ります。
+                </ScreenNote>
                 <Box className="tpeer-btn-row">
                   <Button disabled={busy} onClick={() => run(serverUploadLocalDb)}>
                     この端末のデータをサーバーへ送る
@@ -2594,32 +2848,134 @@ function PeerScreen(props: { onClose: () => void; onNotice: (s: string) => void 
                   })}>
                     サーバーのデータをこの端末へ取り込む
                   </Button>
+                  <Button color="error"
+                    onClick={() => serverDisconnect('切断しました。自分のデータ表示に戻りました')}>
+                    切断
+                  </Button>
                 </Box>
-              )}
-              <Typography className="tpeer-head">親機サーバーの設定方法</Typography>
-              <ScreenNote>
-                1. 親機PCにNode.js（18以上）を入れ、リポジトリの server.mjs を置く。
-                2. 下のコマンドで起動すると、ペアリングコードと子機用URLが表示される。
-                3. 子機は同じWi-Fi／テザリング／Tailscale経由でそのURL
-                （http://親機IP:8787/）を開き、この画面でコードを入れて接続する。
-                httpsのページからはhttpのLANサーバーへ直接つなげないため、
-                子機は必ず親機URLから開くこと。データはサーバーの tims-db.json が正で、
-                既存データを移す場合は親機ブラウザで接続後に「この端末のデータをサーバーへ送る」、
-                戻す場合は「サーバーのデータをこの端末へ取り込む」を使う。
-                文化祭では親機スマホ／PCのテザリングに子機をつなぐ構成が確実。
-                サーバーをインターネットへ直接公開しないこと（コードを知る端末は読み書きできる）。
-              </ScreenNote>
-              <Box className="tpeer-field-row">
-                <input className="tpeer-input" readOnly value="node server.mjs"
-                  aria-label="親機サーバー起動コマンド" onFocus={(e) => e.target.select()} />
-                <Button onClick={() => copyText('node server.mjs', '起動コマンド')}>コピー</Button>
-              </Box>
-            </>
+              </>
+            )}
+          </div>
+        </ScreenBody>
+        <ScreenActions>
+          {backToSelect}
+          <Box sx={{ flex: 1 }} />
+          {!connected && (
+            <Button
+              variant="contained"
+              className={serverUrl.trim() && serverCode.trim() ? 'tbtn-set-blink' : undefined}
+              disabled={busy || !serverUrl.trim() || !serverCode.trim() || peer.role === 'host' || peer.role === 'child'}
+              onClick={() => run(async () => serverConnect(serverUrl.trim(), serverCode))}
+            >
+              接続
+            </Button>
+          )}
+        </ScreenActions>
+      </FullScreen>
+    );
+  }
+
+  // ---------- 設定方法（話題別） ----------
+  const guideRows: Record<GuideTopic, [string, string][]> = {
+    host: [
+      ['1', '「WebRTC 親機」を選び、接続コードを発行する（子機1台につき1つ）'],
+      ['2', '接続コードをコピーして、メッセージ等で子機へ送る'],
+      ['3', '子機から応答コードを受け取り、貼り付けて「応答コードで接続」を押す'],
+      ['4', '子機を増やす場合は「もう1台追加」から台数分繰り返す'],
+      ['正のデータ', 'この端末のデータ。子機の書き込みはこの端末で適用され全子機へ配信される'],
+    ],
+    child: [
+      ['1', '「WebRTC 子機」を選び、親機の接続コードを貼り付ける'],
+      ['2', '応答コードを生成し、コピーして親機へ送る'],
+      ['3', '親機が受け付けると接続完了。親機のデータを表示・操作できる'],
+      ['自分のデータ', '上書きされない。切断すると自分のデータ表示に戻る'],
+      ['切断時', '再ペアリングが必要（接続コードの発行からやり直し）'],
+    ],
+    server: [
+      ['1', '親機PCにNode.js（18以上）を入れ、リポジトリの server.mjs を置く'],
+      ['2', '下のコマンドで起動すると、ペアリングコードと子機用URLが表示される'],
+      ['3', '子機は同じWi-Fi／テザリング／Tailscale経由でそのURL（http://親機IP:8787/）を開く'],
+      ['4', '「親機サーバーへ接続」でURLと6桁コードを入れて接続する'],
+      ['正のデータ', 'サーバーの tims-db.json。移行は接続後の送る／取り込むボタンで'],
+      ['注意', 'httpsページからはhttpのLANサーバーへ直接つなげない。子機は必ず親機URLから開く'],
+    ],
+    notes: [
+      ['推奨構成', '文化祭では親機スマホ／PCのテザリングに子機をつなぐ構成が確実'],
+      ['確実な回線', '同一Wi-Fi／テザリング／Tailscale内'],
+      ['モバイル同士', '公開STUNで直接接続を試みるが、対称NAT等で直接経路が無い場合はつながらない'],
+      ['安全性', 'コードを知る端末だけが接続でき、データは端末間（または親機サーバー）を直接流れる'],
+      ['公開禁止', '親機サーバーをインターネットへ直接公開しない（コードを知る端末は読み書きできる）'],
+    ],
+  };
+  if (guideTopic === null) {
+    return (
+      <FullScreen code="C07CC" title={title} trackDirty={false} onClose={props.onClose}>
+        <ScreenBody>
+          <div className="tpeer-layout">
+            {statusTable}
+            <Box className="tsetup-unit">
+              <Grid container spacing={1}>
+                {GUIDE_TOPICS.map((t) => {
+                  const selected = pendingGuide === t.id;
+                  return (
+                    <Grid key={t.id} size={{ xs: 12, sm: 6 }}>
+                      <Button
+                        className={selected ? 'tchoice-btn tpeer-choice tbtn-immediate tbtn-selected' : 'tchoice-btn tpeer-choice tbtn-immediate'}
+                        aria-pressed={selected}
+                        onClick={() => setPendingGuide(selected ? null : t.id)}
+                      >
+                        <span>{t.label}</span>
+                        <span className="tpeer-choice-desc">{t.desc}</span>
+                      </Button>
+                    </Grid>
+                  );
+                })}
+              </Grid>
+              <ScreenNote>読みたい話題を選んでください。</ScreenNote>
+              <ConfirmGuide verb="選択後" action="次へ" />
+            </Box>
+          </div>
+        </ScreenBody>
+        <ScreenActions>
+          {backToSelect}
+          <Box sx={{ flex: 1 }} />
+          <Button
+            className={pendingGuide ? 'tbtn-set-blink' : undefined}
+            disabled={!pendingGuide}
+            onClick={() => { setGuideTopic(pendingGuide); triggerScanTransition(); }}
+          >
+            次へ
+          </Button>
+        </ScreenActions>
+      </FullScreen>
+    );
+  }
+  const topicLabel = GUIDE_TOPICS.find((t) => t.id === guideTopic)?.label ?? '';
+  return (
+    <FullScreen code="C07CC" title={title} trackDirty={false} onClose={props.onClose}>
+      <ScreenBody>
+        <div className="tpeer-layout">
+          <Typography className="tpeer-head">{topicLabel}</Typography>
+          <table className="ttable tpeer-guide">
+            <tbody>
+              {guideRows[guideTopic].map(([k, v]) => (
+                <tr key={k}><th>{k}</th><td>{v}</td></tr>
+              ))}
+            </tbody>
+          </table>
+          {guideTopic === 'server' && (
+            <Box className="tpeer-field-row">
+              <input className="tpeer-input" readOnly value="node server.mjs"
+                aria-label="親機サーバー起動コマンド" onFocus={(e) => e.target.select()} />
+              <Button onClick={() => copyText('node server.mjs', '起動コマンド')}>起動コマンドをコピー</Button>
+            </Box>
           )}
         </div>
       </ScreenBody>
       <ScreenActions>
-        <Button onClick={props.onClose}>戻る</Button>
+        <Button className="tbtn-stage-back" onClick={() => { setGuideTopic(null); triggerScanTransition(); }}>
+          戻る
+        </Button>
       </ScreenActions>
     </FullScreen>
   );

@@ -1091,15 +1091,28 @@ table.tsummary-compact th,table.tsummary-compact td{height:24px;padding:1px 6px;
   .tform-stack>.tkeypad{max-width:none}
 }
 
-/* 端末連携（ローカル版）: 設定手順が長いためこの画面のみ内部スクロール */
-.tpeer-scroll{height:100%;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding-bottom:8px}
+/* 端末連携（ローカル版、2026-12-13再設計）: 役割選択→段階画面の
+   1画面1目的構成で、スクロール前提の長文画面は廃止。状態・手順・
+   設定方法は黒地白罫線表、現在の手順行は選択セル様式の黄色地。
+   コード欄は高さを確保し、折り返して全文が見えるようにする。 */
+.tpeer-layout{display:flex;flex-direction:column;gap:8px;width:100%;max-width:1100px;margin-inline:auto}
+.tpeer-layout .tsetup-unit{margin:0}
 .tpeer-status{width:100%}
 .tpeer-status th{text-align:left;width:72px}
-.tpeer-method-row,.tpeer-btn-row{display:flex;flex-wrap:wrap;gap:8px}
+.tpeer-steps th.tpeer-step-no{width:40px;text-align:center}
+.tpeer-steps tr.tpeer-step-current th,.tpeer-steps tr.tpeer-step-current td{
+  background:var(--selected-bg,#fff6c3);color:#000}
+.tpeer-guide th{text-align:left;width:96px;white-space:normal}
+.tpeer-guide td{height:auto;padding:4px 6px;line-height:1.35}
+.tpeer-btn-row{display:flex;flex-wrap:wrap;gap:8px}
 .tpeer-head{color:var(--cyan,#41fbff);margin-top:6px}
+.tpeer-choice{height:76px}
+.tpeer-choice-desc{font-size:13px;opacity:.85}
+@media (min-width:900px){.tpeer-choice{height:96px}}
 .tpeer-code{width:100%;box-sizing:border-box;background:#000;color:#fff;border:1px solid #d6d6d9;
-  font-family:monospace;font-size:12px;padding:6px;resize:vertical;word-break:break-all}
+  font-family:monospace;font-size:13px;line-height:1.5;padding:8px;resize:vertical;
+  min-height:118px;word-break:break-all;white-space:pre-wrap;overflow-wrap:anywhere}
 .tpeer-field-row{display:flex;align-items:center;gap:8px}
 .tpeer-field-row>span{width:56px;flex-shrink:0}
-.tpeer-input{flex:1;min-width:0;background:#000;color:#fff;border:1px solid #d6d6d9;
-  font-family:inherit;font-size:16px;padding:8px}
+.tpeer-input{flex:1;min-width:0;width:100%;box-sizing:border-box;background:#000;color:#fff;
+  border:1px solid #d6d6d9;font-family:inherit;font-size:16px;padding:8px}
