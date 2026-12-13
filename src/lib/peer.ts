@@ -43,9 +43,11 @@ export interface PeerState {
   serverOutage: boolean;
   /** 子機接続中の親機の版（'comiket'=コミケ版親機。モード追加不可等の判定用） */
   hostEdition: '' | PeerEdition;
+  /** 接続中の親機がゲストか（trueなら子機はゲストのみ選択可） */
+  hostGuest: boolean;
 }
 
-let state: PeerState = { role: 'none', peerCount: 0, pendingCount: 0, status: '', error: '', disconnectNotice: '', disconnectSeq: 0, disconnectKind: '', serverOutage: false, hostEdition: '' };
+let state: PeerState = { role: 'none', peerCount: 0, pendingCount: 0, status: '', error: '', disconnectNotice: '', disconnectSeq: 0, disconnectKind: '', serverOutage: false, hostEdition: '', hostGuest: false };
 const listeners = new Set<() => void>();
 export function getPeerState(): PeerState { return state; }
 export function subscribePeer(l: () => void): () => void {
@@ -79,6 +81,8 @@ export interface SignalPayload {
   v: 1; kind: 'offer' | 'answer'; sdp: string;
   /** 発行元の版。旧版コードには無い（ローカル版として扱う） */
   edition?: PeerEdition;
+  /** 親機がゲストか（子機はゲストのみ選択可になる） */
+  hostGuest?: boolean;
 }
 /**
  * 応答コードを受け付けてよいか判定する。コミケ版は親機専用のため、
@@ -150,7 +154,8 @@ export async function decodeSignal(code: string): Promise<SignalPayload> {
   const parsed = JSON.parse(new TextDecoder().decode(bytes)) as SignalPayload;
   if (parsed.v !== 1 || (parsed.kind !== 'offer' && parsed.kind !== 'answer') ||
       typeof parsed.sdp !== 'string' ||
-      (parsed.edition !== undefined && parsed.edition !== 'comiket' && parsed.edition !== 'local')) {
+      (parsed.edition !== undefined && parsed.edition !== 'comiket' && parsed.edition !== 'local') ||
+      (parsed.hostGuest !== undefined && typeof parsed.hostGuest !== 'boolean')) {
     throw new Error('コードの内容が壊れています');
   }
   return parsed;
@@ -297,6 +302,20 @@ function stopHeartbeatIfIdle() {
   }
 }
 
+let hostGuestFlag = false;
+/** 親機の現在ユーザーがゲストかを連携層へ伝える。接続中の子機へも即時通知し、
+ * 子機側はゲストのみ選択可能になる（解除も同様に伝わる）。 */
+export function setHostGuest(guest: boolean) {
+  if (hostGuestFlag === guest) return;
+  hostGuestFlag = guest;
+  for (const p of hostPeers.values()) {
+    if (p.connected && p.channel) {
+      sendRaw(p.channel, JSON.stringify({ t: 'hello', edition: THIS_EDITION, role: 'host', hostGuest: guest }));
+    }
+  }
+}
+export function isHostGuest(): boolean { return hostGuestFlag; }
+
 /** 親機: 子機1台分の接続コード（offer）を発行する。複数回呼べば複数子機可 */
 export async function hostCreateOfferCode(): Promise<string> {
   if (state.role === 'child' || state.role === 'server-child') {
@@ -320,7 +339,7 @@ export async function hostCreateOfferCode(): Promise<string> {
     peer.connected = true;
     refreshHostState();
     setState({ status: '子機が接続しました', error: '', disconnectNotice: '', disconnectKind: '' });
-    sendRaw(channel, JSON.stringify({ t: 'hello', edition: THIS_EDITION, role: 'host' }));
+    sendRaw(channel, JSON.stringify({ t: 'hello', edition: THIS_EDITION, role: 'host', hostGuest: hostGuestFlag }));
     void broadcastSnapshot();
   };
   channel.onclose = () => closeHostPeer(id, true);
@@ -342,7 +361,7 @@ export async function hostCreateOfferCode(): Promise<string> {
   await pc.setLocalDescription(offer);
   await waitForIceGathering(pc);
   const sdp = pc.localDescription?.sdp ?? offer.sdp ?? '';
-  return encodeSignal({ v: 1, kind: 'offer', sdp: stripSdp(sdp), edition: THIS_EDITION });
+  return encodeSignal({ v: 1, kind: 'offer', sdp: stripSdp(sdp), edition: THIS_EDITION, hostGuest: hostGuestFlag });
 }
 
 async function handleHostMessage(peer: HostPeer, text: string) {
@@ -435,6 +454,7 @@ export async function childJoinWithOfferCode(code: string): Promise<string> {
   if (payload.kind !== 'offer') throw new Error('接続コードではありません（親機のコードを貼ってください）');
   // 親機の版（コミケ版親機／ローカル版親機／旧コードはローカル版扱い）
   const hostEdition: PeerEdition = payload.edition ?? 'local';
+  const hostGuest = payload.hostGuest === true;
   disconnectChild('');
   const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
   childPc = pc;
@@ -443,7 +463,7 @@ export async function childJoinWithOfferCode(code: string): Promise<string> {
     childChannel = e.channel;
     childChannel.onopen = () => {
       childLastSeen = Date.now();
-      setState({ role: 'child', peerCount: 1, hostEdition, status: hostEdition === 'comiket' ? 'コミケ版親機に接続しました' : '親機に接続しました', error: '', disconnectNotice: '', disconnectKind: '' });
+      setState({ role: 'child', peerCount: 1, hostEdition, hostGuest, status: hostEdition === 'comiket' ? 'コミケ版親機に接続しました' : '親機に接続しました', error: '', disconnectNotice: '', disconnectKind: '' });
       setOpSender((op) => {
         if (childChannel) sendRaw(childChannel, JSON.stringify({ t: 'op', op }));
       });
@@ -484,10 +504,10 @@ export async function childJoinWithOfferCode(code: string): Promise<string> {
 }
 
 async function handleChildMessage(text: string) {
-  let msg: { t?: string; gz?: string; db?: unknown; message?: string; edition?: PeerEdition };
+  let msg: { t?: string; gz?: string; db?: unknown; message?: string; edition?: PeerEdition; hostGuest?: boolean };
   try { msg = JSON.parse(text); } catch { return; }
   if (msg.t === 'hello' && (msg.edition === 'comiket' || msg.edition === 'local')) {
-    setState({ hostEdition: msg.edition });
+    setState({ hostEdition: msg.edition, hostGuest: msg.hostGuest === true });
     return;
   }
   if (msg.t === 'reject') {
@@ -518,7 +538,7 @@ export function disconnectChild(message: string, unexpected = false) {
   childPc = null;
   if (state.role === 'child') setRemoteDb(null);
   if (state.role === 'child' || message) {
-    setState({ role: 'none', peerCount: 0, pendingCount: 0, hostEdition: '', status: message, error: '' });
+    setState({ role: 'none', peerCount: 0, pendingCount: 0, hostEdition: '', hostGuest: false, status: message, error: '' });
   }
   if (unexpected && message) announceDisconnect(message, 'child');
   stopHeartbeatIfIdle();

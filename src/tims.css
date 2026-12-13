@@ -1150,3 +1150,6 @@ table.tsummary-compact th,table.tsummary-compact td{height:24px;padding:1px 6px;
   /* 上部帯の売上表示（売上 10,199,100円級）が切れないよう詰める */
   .ttop-clock-sub{font-size:11px;letter-spacing:-0.5px}
 }
+
+/* ゲスト制限で消したボタン: 場所だけ残してレイアウトを変えない */
+.tguest-hidden{visibility:hidden!important;pointer-events:none!important}

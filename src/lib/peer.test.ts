@@ -166,3 +166,14 @@ describe('切断告知', () => {
     expect(peer.getPeerState().serverOutage).toBe(false);
   });
 });
+
+describe('親機ゲスト識別', () => {
+  it('hostGuestが接続コードを往復する（子機ゲスト固定用）', async () => {
+    const offer = await decodeSignal(await encodeSignal(
+      { v: 1, kind: 'offer', sdp: 'v=0', hostGuest: true }));
+    expect(offer.hostGuest).toBe(true);
+    const legacy = await decodeSignal(await encodeSignal(
+      { v: 1, kind: 'offer', sdp: 'v=0' }));
+    expect(legacy.hostGuest).toBeUndefined();
+  });
+});
