@@ -1115,6 +1115,9 @@ function CheckoutScreen(props: {
   onConfirm: (sale: LedgerEntry, adjust: LedgerEntry | null, result: ChangeResult) => void;
 }) {
   const [received, setReceived] = useState<Counts>(emptyCounts());
+  // 不足・お釣り不足の警告は常時出さず、「会計を確定」を押した時点で出す。
+  // 金種を変更したら消え、再び確定押下で判定する。
+  const [confirmWarning, setConfirmWarning] = useState<'shortage' | 'change' | null>(null);
   // 受け取った金種を枚数で入力し、その実際の枚数をそのまま記録する。
   // 明細は直前の会計確認画面で見せているので、ここは合計表示だけにする
   // （明細表＋金種10行はスマホで溢れるため）。
@@ -1138,6 +1141,15 @@ function CheckoutScreen(props: {
   const count = props.lines.reduce((sum, l) => sum + l.qty, 0);
 
   const confirm = () => {
+    if (receivedTotal < props.total) {
+      setConfirmWarning('shortage');
+      return;
+    }
+    if (suggestion === null && confirmWarning !== 'change') {
+      // お釣りをちょうど作れない場合も確定押下で警告し、もう一度押すと確定する
+      setConfirmWarning('change');
+      return;
+    }
     const sale: LedgerEntry = {
       id: newId(),
       type: 'sale',
@@ -1178,31 +1190,25 @@ function CheckoutScreen(props: {
           <div className="tcheckout-total" aria-label={`合計 ${yen(props.total)} ${count}点`}>
             <span>合計（{count}点）</span>
             <span className="tcheckout-total-amount">{yen(props.total)}</span>
-            <span className="tcheckout-total-change">
-              受け取り {yen(receivedTotal)} ／{' '}
-              {receivedTotal >= props.total
-                ? `お釣り ${yen(changeDue)}${changeDue === 0 ? '（ちょうど）' : ''}`
-                : `あと ${yen(props.total - receivedTotal)}`}
-            </span>
           </div>
           <div className="tcheckout-received">
             <CountsEditor
               label="受け取った金種"
               value={received}
-              onChange={setReceived}
+              onChange={(next) => { setReceived(next); setConfirmWarning(null); }}
             />
           </div>
         </div>
       </ScreenBody>
       <div className="tmsg-slot">
         <ConfirmGuide action="会計を確定" />
-        {receivedTotal < props.total ? (
-          <Alert severity="warning">
+        {confirmWarning === 'shortage' ? (
+          <Alert severity="error">
             あと {yen(props.total - receivedTotal)} 足りません
           </Alert>
-        ) : suggestion === null ? (
-          <Alert severity="warning">
-            お釣りをちょうど作れません（不足 {yen(diff)}）
+        ) : confirmWarning === 'change' ? (
+          <Alert severity="error">
+            お釣りをちょうど作れません（不足 {yen(diff)}）。もう一度「会計を確定」を押すと確定します
           </Alert>
         ) : (
           <ScreenNote>確定後にお渡しする金種を表示します。</ScreenNote>
@@ -1210,7 +1216,7 @@ function CheckoutScreen(props: {
       </div>
       <ScreenActions>
         <Button onClick={props.onClose}>戻る</Button>
-        <Button variant="contained" className={canConfirm ? 'tbtn-set-blink' : undefined} disabled={!canConfirm} onClick={confirm}>
+        <Button variant="contained" className={canConfirm ? 'tbtn-set-blink' : undefined} disabled={props.lines.length === 0} onClick={confirm}>
           会計を確定
         </Button>
       </ScreenActions>

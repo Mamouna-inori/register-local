@@ -101,7 +101,8 @@ input,select,textarea{font-family:var(--font);font-size:16px}
 }
 /* info帯は残さない方針だが、使われた場合も水色注記として見えるようにする */
 .talert-info{background:transparent;border:0;color:var(--cyan);padding:2px 12px}
-.talert-warning,.talert-demo{background:var(--yellow);border-color:var(--yellow);color:#000}
+.talert-warning{background:#ff403c;border-color:#ff403c;color:#fff}
+.talert-demo{background:var(--yellow);border-color:var(--yellow);color:#000}
 .talert-error{background:#ff403c;border-color:#ff403c;color:#fff}
 .talert-success{background:#000;border-color:var(--green);color:var(--green)}
 .talert-body{flex:1;min-width:0}
@@ -772,7 +773,6 @@ table.tsummary-compact th,table.tsummary-compact td{height:22px;padding:0 6px}
   font-family:var(--font-dot);font-size:24px;color:var(--yellow);
   font-variant-numeric:tabular-nums;white-space:nowrap;
 }
-.tcheckout-total-change{color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .tchange-shortage{color:#ff403c;font-size:20px}
 /* 注記・警告の出現/文言変化で本文やボタンがずれないよう高さを予約する欄。
    操作段は下端固定、本文はこの欄の分だけ常に縮む */
@@ -895,4 +895,27 @@ table.tsummary-compact th,table.tsummary-compact td{height:22px;padding:0 6px}
   .tcounts-table td{height:clamp(38px,min(5.6vh,4vw),56px)}
   .tcheckout-received .tcounts-table td{height:clamp(38px,min(5.6vh,4vw),56px)}
   .tchange-table th,.tchange-table td{height:clamp(38px,min(5.6vh,4vw),56px)}
+}
+
+/* 金種表は本文の余り高さを埋めて押しやすくする（2026-12-13）。
+   警告・注記の予約欄（tmsg-slot）は本文の外で確保済みなので、
+   その分を差し引いた残りを表の行高へ配分する。行高指定は下限として働き、
+   余りは各行へ均等配分される。＋/−ボタンと枚数欄も行高に追随する。 */
+.tscreen-body-inner{height:100%;min-height:0}
+.tcheckout-layout{height:100%;min-height:0}
+.tcheckout-received{flex:1;min-height:0;display:flex}
+.tform-stack{height:100%;min-height:0}
+.tform-stack>.tcounts-editor{flex:1;min-height:0}
+.tchange-layout{height:100%;min-height:0}
+.tchange-layout>.tcounts-editor{flex:1;min-height:0}
+.tcounts-editor{display:flex;flex-direction:column;min-height:0;flex:1}
+.tcounts-editor .ttable-wrap{flex:1;min-height:0;display:flex}
+.tcounts-table{height:100%}
+.tcount-ctrl{display:flex;height:100%;align-items:stretch;justify-content:center}
+.tcount-ctrl .ticon-btn,.tcheckout-received .tcount-ctrl .ticon-btn{height:auto}
+.tcount-ctrl .tfield{display:flex}
+.tcount-ctrl .tfield-input,.tcheckout-received .tcount-ctrl .tfield-input{height:auto;flex:1}
+@media (min-width:900px){
+  .tcheckout-layout{align-items:stretch}
+  .tform-stack>.tcounts-editor{align-self:stretch}
 }
