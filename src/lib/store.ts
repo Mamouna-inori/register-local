@@ -1,10 +1,10 @@
 import {
   Counts, EventInfo, Item, LedgerEntry, ModeDef, ModeId, UserInfo,
-  builtinModeDefs, isBuiltinMode, normalizeCounts, normalizeItem,
+  builtinModeDefs, normalizeCounts, normalizeItem,
   stripUndefined, usesSharedCatalog, validateModeName,
 } from './types';
 import {
-  ModeDataset, findPersonRecord, normalizeUser, planSeedMigration,
+  ModeDataset, findPersonRecord, normalizeUser,
   planUserRename, seedUsers, sharedKeyOf, sortUsers,
 } from './users';
 
@@ -13,6 +13,9 @@ import {
  * 全データを localStorage（WebStorage）に JSON で保存する。
  * 公開APIは元 store.ts と同じ名前・形を保ち、App 側の差分を最小化する。
  * 追加API: getModes / addMode / getStorageWarning。
+ * 初期モード・初期ユーザーは無く、初回起動はモード0件から始まる
+ * （デモモードのみサンプル入り）。追加したモード・ユーザー・イベント・
+ * 頒布物・台帳は全てこの保存層経由で localStorage に保存される。
  */
 export const isDemo =
   typeof window !== 'undefined' &&
@@ -23,7 +26,10 @@ export function newId(): string {
   return `id-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
-const DB_KEY = 'register-local-db-v1';
+// v2: 初期モード入りだった旧キー（register-local-db-v1）は読み込まず、
+// 空の状態から始めるためのキー更新。旧キーのデータは端末に残っても無視される。
+export const DB_STORAGE_KEY = 'register-local-db-v2';
+const DB_KEY = DB_STORAGE_KEY;
 const DEMO_KEY = 'register-local-demo-v1';
 
 type Listener = () => void;
@@ -35,7 +41,7 @@ export function subscribeStore(l: Listener): () => void {
 }
 
 export interface LocalDb {
-  version: 1;
+  version: 2;
   modes: ModeDef[];
   users: Record<ModeId, Record<string, UserInfo>>;
   events: Record<ModeId, Record<string, EventInfo>>;
@@ -48,12 +54,18 @@ function seedRecord(mode: ModeId): Record<string, UserInfo> {
   return Object.fromEntries(seedUsers(mode).map((u) => [u.id, u]));
 }
 
+/** 本番の初期状態: モード0件・ユーザー0人。モード追加から始める */
+export function createEmptyDb(): LocalDb {
+  return { version: 2, modes: [], users: {}, events: {}, items: {}, sharedItems: {}, ledger: {} };
+}
+
+/** デモモード専用のサンプル初期状態（従来の3モード＋初期ユーザー入り） */
 export function createSeedDb(): LocalDb {
   const modes = builtinModeDefs();
   const users: LocalDb['users'] = {};
   const events: LocalDb['events'] = {};
   for (const m of modes) { users[m.id] = seedRecord(m.id); events[m.id] = {}; }
-  return { version: 1, modes, users, events, items: {}, sharedItems: {}, ledger: {} };
+  return { version: 2, modes, users, events, items: {}, sharedItems: {}, ledger: {} };
 }
 
 function seedSharedItems(now: number): Record<string, Item> {
@@ -109,7 +121,7 @@ function seedDemoDb(): LocalDb {
   return db;
 }
 
-/** 保存JSONの検証・補完。形が壊れていれば null。初期モード・初期ユーザーの不足は補う */
+/** 保存JSONの検証・補完。形が壊れていれば null。初期モード・初期ユーザーは補わない */
 export function parseLocalDb(raw: string): LocalDb | null {
   let parsed: unknown;
   try { parsed = JSON.parse(raw); } catch { return null; }
@@ -117,7 +129,7 @@ export function parseLocalDb(raw: string): LocalDb | null {
   const d = parsed as Partial<LocalDb>;
   if (!Array.isArray(d.modes)) return null;
   const db: LocalDb = {
-    version: 1,
+    version: 2,
     modes: d.modes.filter((m): m is ModeDef => !!m && typeof m.id === 'string' && typeof m.label === 'string'),
     users: (d.users ?? {}) as LocalDb['users'],
     events: (d.events ?? {}) as LocalDb['events'],
@@ -125,17 +137,9 @@ export function parseLocalDb(raw: string): LocalDb | null {
     sharedItems: (d.sharedItems ?? {}) as LocalDb['sharedItems'],
     ledger: (d.ledger ?? {}) as LocalDb['ledger'],
   };
-  for (const def of builtinModeDefs().reverse()) {
-    if (!db.modes.some((m) => m.id === def.id)) db.modes.unshift(def);
-  }
   for (const m of db.modes) {
     if (!db.users[m.id]) db.users[m.id] = {};
     if (!db.events[m.id]) db.events[m.id] = {};
-    if (isBuiltinMode(m.id)) {
-      for (const w of planSeedMigration(m.id, Object.values(db.users[m.id]))) {
-        db.users[m.id][w.id] = w;
-      }
-    }
   }
   return db;
 }
@@ -170,7 +174,7 @@ function loadDb(): LocalDb {
     try { localStorage.setItem(`${storageKey()}-backup`, raw); } catch { /* ignore */ }
     storageWarning = '保存データが壊れていたため退避しました';
   }
-  db = isDemo ? seedDemoDb() : createSeedDb();
+  db = isDemo ? seedDemoDb() : createEmptyDb();
   if (!raw) saveDb();
   return db;
 }
@@ -327,7 +331,9 @@ export async function renameUser(
     sharedItems: getSharedItems(),
   });
   mutate((dd) => {
+    const existingModeIds = new Set(dd.modes.map((m) => m.id));
     for (const w of plan.userWrites) {
+      if (!existingModeIds.has(w.mode)) continue;
       if (!dd.users[w.mode]) dd.users[w.mode] = {};
       dd.users[w.mode][w.user.id] = w.user;
     }

@@ -24,9 +24,8 @@ export function seedUserId(mode: ModeId, index: number): string {
 }
 
 /**
- * デフォルトユーザー一覧。users ノードが無い場合の初期化と、
- * オフライン初回起動時のフォールバック表示に使う。
- * 全端末で同一内容になるよう時刻は固定値にする（書き込みが競合しても同値）。
+ * デモモード専用のサンプルユーザー一覧（本番は初期ユーザー無し）。
+ * 時刻は固定値にして決定的にする。
  */
 /** 統括部・関西支部で共有するユーザー「ミチザワ」の sharedKey */
 export const SHARED_USER_KEY = 'yakiri-michizawa';

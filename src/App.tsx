@@ -57,7 +57,7 @@ import {
   resolveUserManageClose,
 } from './lib/nav';
 
-const SELECTION_KEY = `register-local-selection-v1${isDemo ? '-demo' : ''}`;
+const SELECTION_KEY = `register-local-selection-v2${isDemo ? '-demo' : ''}`;
 const SOUND_KEY = 'register-local-sound-v1';
 const BRIGHTNESS_KEY = 'register-local-brightness-v1';
 // exe: 明るさは4→3→2→1→0→4の5段階（HSL輝度+段階/45）。CSS filterで近似
@@ -2133,6 +2133,7 @@ export default function App() {
     <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', width: '100%', px: { xs: 1, md: 2 }, py: 1 }}>
       {isDemo && <Alert severity="warning" sx={{ mb: 1 }}>デモモード</Alert>}
       {effectiveStep === 'mode' && (
+        <>
         <Box ref={setupModePager.ref} sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
           <Grid container spacing={1}>
             {modesList.slice(setupModePager.start, setupModePager.end).map((def) => {
@@ -2153,7 +2154,9 @@ export default function App() {
             {setupModePager.end > modesList.length && (
               <Grid size={{ xs: 12, sm: 4 }}>
                 <Button
-                  className="tchoice-btn tbtn-immediate"
+                  className={modesList.length === 0
+                    ? 'tchoice-btn tbtn-immediate tbtn-set-blink'
+                    : 'tchoice-btn tbtn-immediate'}
                   onClick={() => setModeAddOpen(true)}
                 >
                   ＋ モード追加
@@ -2162,6 +2165,10 @@ export default function App() {
             )}
           </Grid>
         </Box>
+        {modesList.length === 0 && (
+          <ScreenNote>モードがありません。「＋ モード追加」から最初のモードを作成してください</ScreenNote>
+        )}
+        </>
       )}
       {effectiveStep === 'user' && mode && (
         <>
@@ -2197,7 +2204,9 @@ export default function App() {
             {setupUserPager.end > usersState.users.length && (
             <Grid size={{ xs: 6, sm: 4 }}>
               <Button
-                className="tchoice-btn tbtn-immediate"
+                className={usersState.users.length === 0
+                  ? 'tchoice-btn tbtn-immediate tbtn-set-blink'
+                  : 'tchoice-btn tbtn-immediate'}
                 onClick={() => setUserNameScreen({ target: null, selectAfter: true })}
               >
                 ＋ ユーザー追加

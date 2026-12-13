@@ -14,7 +14,11 @@ export interface ModeDef {
   createdAt?: number;
 }
 
-/** 初期モード定義（users は初期ユーザー名） */
+/**
+ * デモモード専用のサンプルモード定義（users はデモの初期ユーザー名）。
+ * 本番（ローカル版）は初期モード無しで、モードは全てユーザーが追加する。
+ * yakiri / yakiri-kansai のIDは共有カタログ判定（usesSharedCatalog）にも使う。
+ */
 export const BUILTIN_MODES: Record<BuiltinModeId, { label: string; users: string[] }> = {
   maku: { label: 'まくｩｻｧゴハまもLaboのLED奇想録所', users: ['まもうな', 'Azusa', '方向幕量産者', 'TS583'] },
   // まもうな・Azusa・方向幕量産者は maku と共有ユーザー（委託頒布のため統括部にも属する）
@@ -60,7 +64,7 @@ export function usesSharedCatalog(mode: ModeId): boolean {
   return YAKIRI_MODES.includes(mode);
 }
 
-/** 初期モードID一覧（追加モードは store.getModes() で取得する） */
+/** デモ用サンプルモードID一覧（実際のモード一覧は store.getModes() で取得する） */
 export const ALL_MODES: ModeId[] = ['maku', 'yakiri', 'yakiri-kansai'];
 
 /**
