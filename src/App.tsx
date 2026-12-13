@@ -4,7 +4,8 @@ import {
   CardContent, CircularProgress, Divider, EditIcon, FormControl,
   Grid, IconButton, InputLabel, List, ListItem, ListItemText, ToggleButton,
   DownloadIcon, MenuItem, Paper, PersonAddIcon, RemoveIcon,
-  PageNav, ScanTransition, ScreenNote, Select, Stack, TextField,
+  PageNav, ScanTransition, ScreenNote, Select, SettingRow, SettingScreen,
+  Stack, TextField,
   installPressHold, isSelectScreenOpen, triggerScanTransition, usePager,
   Tooltip, Typography, VolumeOffIcon, VolumeUpIcon,
 } from './ui';
@@ -517,17 +518,18 @@ function UserMultiSelect(props: {
   label: string;
   disabled?: boolean;
   code?: string;
+  /** 指定時は案内設定風の設定行で表示（ラベルボタン文言） */
+  settingLabel?: string;
 }) {
   const options = [
     ...props.users,
     ...props.values.filter((v) => !props.users.includes(v)),
   ];
-  return (
-    <FormControl fullWidth disabled={props.disabled}>
-      <InputLabel>{props.label}</InputLabel>
+  const select = (
       <Select
         code={props.code}
         label={props.label}
+        settingLabel={props.settingLabel}
         title="ユーザー選択"
         value={props.values[0] ?? ''}
         multiple
@@ -539,6 +541,12 @@ function UserMultiSelect(props: {
           <MenuItem key={u} value={u}>{u}</MenuItem>
         ))}
       </Select>
+  );
+  if (props.settingLabel) return select;
+  return (
+    <FormControl fullWidth disabled={props.disabled}>
+      <InputLabel>{props.label}</InputLabel>
+      {select}
     </FormControl>
   );
 }
@@ -1611,6 +1619,13 @@ function ItemScreen(props: {
     for (const c of props.initial?.components ?? []) out[c.itemId] = c.qty;
     return out;
   });
+  // 案内設定風フォーム: ラベルボタンから各入力画面へ遷移する
+  const [openField, setOpenField] = useState<
+    null | 'name' | 'stock' | 'components'
+  >(null);
+  const [pendingName, setPendingName] = useState('');
+  const [pendingStock, setPendingStock] = useState(0);
+  const [pendingQty, setPendingQty] = useState<Record<string, number>>({});
   // 構成品候補: 単品のみ（入れ子セット不可）。選択済みの保管品も保持のため含める
   const candidates = props.items.filter(
     (i) => !isSetItem(i) && i.id !== props.initial?.id &&
@@ -1624,13 +1639,16 @@ function ItemScreen(props: {
   const componentTotal = selectedComponents.reduce(
     (sum, { item, qty }) => sum + item.price * qty, 0,
   );
+  const pendingSelected = candidates.filter((i) => (pendingQty[i.id] ?? 0) > 0);
+  const pendingTotal = pendingSelected.reduce(
+    (sum, i) => sum + i.price * (pendingQty[i.id] ?? 0), 0,
+  );
   const componentPager = usePager(candidates.length, 44, { reservedHeight: 26 });
   const valid = name.trim().length > 0 && price >= 0 && recipients.length >= 1 &&
     (isSet
       ? selectedComponents.length > 0 && missingComponents.length === 0
       : unlimited || stock >= 0);
-  const setQty = (item: Item, qty: number) => {
-    const next = { ...componentQty, [item.id]: Math.max(0, Math.min(99, qty)) };
+  const applyComponents = (next: Record<string, number>) => {
     setComponentQty(next);
     // 価格を手で触るまでは構成品合計に追随させる
     if (!priceTouched) {
@@ -1639,13 +1657,29 @@ function ItemScreen(props: {
       ));
     }
   };
+  const setPendingComponentQty = (item: Item, qty: number) => {
+    setPendingQty((prev) => ({
+      ...prev,
+      [item.id]: Math.max(0, Math.min(99, qty)),
+    }));
+  };
+  const componentsSummary = selectedComponents.length > 0
+    ? `${selectedComponents.map(({ item, qty }) => `${item.name}×${qty}`).join('・')}（合計 ${yen(componentTotal)}）`
+    : '未選択';
   return (
     <FullScreen code="C07AB" title="頒布物管理" onClose={props.onClose}>
       <ScreenBody>
         <Stack spacing={1} className="tform-stack">
-          <TextField label={isSet ? 'セット名称' : '名称'} value={name} onChange={(e) => setName(e.target.value)} />
+          <SettingRow
+            label="名称"
+            value={name.trim() !== '' ? name : '（未入力）'}
+            onOpen={() => {
+              setPendingName(name);
+              setOpenField('name');
+            }}
+          />
           <PriceField
-            label={isSet ? 'セット価格' : '価格'}
+            label="価格"
             title={isSet ? 'セット価格設定' : '価格設定'}
             code="C07AB"
             value={price}
@@ -1655,62 +1689,15 @@ function ItemScreen(props: {
             }}
           />
           {isSet ? (
-            <div className="tset-components">
-              <Typography variant="subtitle2" gutterBottom>
-                構成品（単品頒布物×数量）
-                {selectedComponents.length > 0 &&
-                  `　構成品合計 ${yen(componentTotal)}`}
-              </Typography>
-              <div
-                className="ttable-wrap tset-components-table"
-                ref={componentPager.ref}
-              >
-                <table className="ttable">
-                  <thead>
-                    <tr>
-                      <th>頒布物</th>
-                      <th className="num col-price">単価</th>
-                      <th className="ctr col-count-ctrl">数量</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {candidates.slice(componentPager.start, componentPager.end).map((item) => {
-                      const qty = componentQty[item.id] ?? 0;
-                      return (
-                        <tr key={item.id} className={qty > 0 ? 'tset-selected' : undefined}>
-                          <td>
-                            <span className="tset-name">{item.name}{item.archived ? '（保管中）' : ''}</span>
-                          </td>
-                          <td className="num">{yen(item.price)}</td>
-                          <td className="ctr">
-                            <span className="tcount-ctrl">
-                              <IconButton
-                                size="small" aria-label={`${item.name}の構成数量を減らす`}
-                                onClick={() => setQty(item, qty - 1)}
-                              >
-                                <RemoveIcon />
-                              </IconButton>
-                              <Typography component="span" sx={{ minWidth: 28, textAlign: 'center' }}>{qty}</Typography>
-                              <IconButton
-                                size="small" aria-label={`${item.name}の構成数量を増やす`}
-                                onClick={() => setQty(item, qty + 1)}
-                              >
-                                <AddIcon />
-                              </IconButton>
-                            </span>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                    {candidates.length === 0 && (
-                      <tr><td colSpan={3}>構成品にできる単品頒布物がありません。先に単品を登録してください。</td></tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-              <Box className="toperation-row" sx={{ px: 0 }}>
-                <PageNav pager={componentPager} />
-              </Box>
+            <>
+              <SettingRow
+                label="構成品"
+                value={componentsSummary}
+                onOpen={() => {
+                  setPendingQty({ ...componentQty });
+                  setOpenField('components');
+                }}
+              />
               {missingComponents.length > 0 && (
                 <Alert severity="error">
                   構成品が見つかりません（{missingComponents.length}件）。保存するには、見つからない構成品を取り除いてください。
@@ -1720,36 +1707,62 @@ function ItemScreen(props: {
                     onClick={() => {
                       const next = { ...componentQty };
                       for (const [id] of missingComponents) delete next[id];
-                      setComponentQty(next);
+                      applyComponents(next);
                     }}
                   >
                     見つからない構成品を取り除く
                   </Button>
                 </Alert>
               )}
-            </div>
+            </>
           ) : (
             <>
+              <SettingRow
+                label="在庫数"
+                value={unlimited ? '無制限' : `${stock.toLocaleString()}点`}
+                disabled={unlimited}
+                ariaLabel={
+                  unlimited
+                    ? '在庫数 無制限'
+                    : `在庫数 ${stock}点。押してテンキーで変更`
+                }
+                onOpen={() => {
+                  setPendingStock(stock);
+                  setOpenField('stock');
+                }}
+                extra={
+                  <span className="tsetting-stock-ctrl">
+                    <IconButton
+                      size="small" aria-label="在庫数を減らす"
+                      disabled={unlimited || stock <= 0}
+                      onClick={() => setStock(Math.max(0, stock - 1))}
+                    >
+                      <RemoveIcon />
+                    </IconButton>
+                    <IconButton
+                      size="small" aria-label="在庫数を増やす"
+                      disabled={unlimited}
+                      onClick={() => setStock(stock + 1)}
+                    >
+                      <AddIcon />
+                    </IconButton>
+                  </span>
+                }
+              />
               <ToggleButton checked={unlimited} label="在庫無制限" onChange={setUnlimited} />
-              {!unlimited && (
-                <TextField
-                  label="在庫数（初期在庫）" type="number" value={stock}
-                  onChange={(e) => setStock(Math.max(0, Math.trunc(Number(e.target.value)) || 0))}
-                  inputProps={{ min: 0, inputMode: 'numeric' }}
-                />
-              )}
             </>
           )}
           <UserMultiSelect
             users={props.users} values={recipients} onChange={setRecipients}
             label={isSet ? 'セット受取人（構成品価格が全て0円の場合）' : '売上を受け取る人'}
+            settingLabel="受取人"
             code="C07AB"
           />
         </Stack>
       </ScreenBody>
       {isSet ? (
         <ScreenNote>
-          セット在庫は構成品の残在庫から算出し、販売で構成品在庫が減ります。売上は構成品価格比で各受取人へ按分されます。
+          セット在庫は構成品の残在庫から算出し、販売で構成品在庫が減ります。売上は構成品価格比で各受取人へ按分され、受取人は構成品価格が全て0円の場合に使われます。
         </ScreenNote>
       ) : props.initial ? (
         <ScreenNote>価格・受取人の変更は過去の売上には遡及しません。</ScreenNote>
@@ -1785,10 +1798,110 @@ function ItemScreen(props: {
           保存
         </Button>
       </ScreenActions>
+      {openField === 'name' && (
+        <SettingScreen
+          code="C07AB"
+          title={isSet ? 'セット名称設定' : '名称設定'}
+          setDisabled={pendingName.trim() === ''}
+          onClose={() => setOpenField(null)}
+          onSet={() => setName(pendingName.trim())}
+        >
+          <TextField
+            label={isSet ? 'セット名称' : '名称'}
+            value={pendingName}
+            autoFocus
+            onChange={(e) => setPendingName(e.target.value)}
+          />
+        </SettingScreen>
+      )}
+      {openField === 'stock' && (
+        <SettingScreen
+          code="C07AB"
+          title="在庫数設定"
+          bodyClassName="tprice-keypad-body"
+          onClose={() => setOpenField(null)}
+          onSet={() => setStock(pendingStock)}
+          onKeyDown={(e) => {
+            if (/^[0-9]$/.test(e.key)) {
+              setPendingStock((v) => {
+                const next = Number(`${v || ''}${e.key}`);
+                return next <= 99999999 ? next : v;
+              });
+            } else if (e.key === 'Backspace') {
+              setPendingStock((v) => Math.trunc(v / 10));
+            }
+          }}
+        >
+          <AmountKeypad
+            label="在庫数（初期在庫）" unit="点"
+            value={pendingStock} onChange={setPendingStock}
+          />
+        </SettingScreen>
+      )}
+      {openField === 'components' && (
+        <SettingScreen
+          code="C07AB"
+          title="構成品設定"
+          setDisabled={pendingSelected.length === 0}
+          note={
+            pendingSelected.length > 0
+              ? `構成品合計 ${yen(pendingTotal)}`
+              : '構成品を1つ以上選んでください'
+          }
+          actionsLeft={<PageNav pager={componentPager} />}
+          onClose={() => setOpenField(null)}
+          onSet={() => applyComponents(pendingQty)}
+        >
+          <div className="ttable-wrap tset-components-table" ref={componentPager.ref}>
+            <table className="ttable">
+              <thead>
+                <tr>
+                  <th>頒布物</th>
+                  <th className="num col-price">単価</th>
+                  <th className="ctr col-count-ctrl">数量</th>
+                </tr>
+              </thead>
+              <tbody>
+                {candidates.slice(componentPager.start, componentPager.end).map((item) => {
+                  const qty = pendingQty[item.id] ?? 0;
+                  return (
+                    <tr key={item.id} className={qty > 0 ? 'tset-selected' : undefined}>
+                      <td>
+                        <span className="tset-name">{item.name}{item.archived ? '（保管中）' : ''}</span>
+                      </td>
+                      <td className="num">{yen(item.price)}</td>
+                      <td className="ctr">
+                        <span className="tcount-ctrl">
+                          <IconButton
+                            size="small" aria-label={`${item.name}の構成数量を減らす`}
+                            disabled={qty <= 0}
+                            onClick={() => setPendingComponentQty(item, qty - 1)}
+                          >
+                            <RemoveIcon />
+                          </IconButton>
+                          <Typography component="span" sx={{ minWidth: 28, textAlign: 'center' }}>{qty}</Typography>
+                          <IconButton
+                            size="small" aria-label={`${item.name}の構成数量を増やす`}
+                            onClick={() => setPendingComponentQty(item, qty + 1)}
+                          >
+                            <AddIcon />
+                          </IconButton>
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {candidates.length === 0 && (
+                  <tr><td colSpan={3}>構成品にできる単品頒布物がありません。先に単品を登録してください。</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </SettingScreen>
+      )}
     </FullScreen>
   );
 }
-
 function EventScreen(props: {
   events: EventInfo[];
   sharedCatalog: boolean;
@@ -2573,9 +2686,12 @@ export default function App() {
     : '';
   const noticeIsError = /足りません|できません|エラー/.test(notice) || Boolean(stateError);
   const storageWarning = getStorageWarning();
-  const syncText = isDemo
-    ? 'デモモード'
-    : storageWarning || 'ローカル保存';
+  // 10-300形風: 灰色表示行の中に状態ラベル（正常=緑地）
+  const syncLabel = isDemo
+    ? { text: 'デモモード', cls: 'tmsg-label tmsg-label-warn' }
+    : storageWarning
+      ? { text: storageWarning, cls: 'tmsg-label tmsg-label-error' }
+      : { text: 'ローカル保存', cls: 'tmsg-label' };
   const renderBottomBand = () => (
     <Box component="footer" aria-label="下部帯" className="tbottom-band">
       <Button
@@ -2609,14 +2725,8 @@ export default function App() {
         <Box className={noticeIsError ? 'tmsg-row tmsg-row-error' : 'tmsg-row'}>
           {notice || stateError}
         </Box>
-        <Box
-          className={
-            !isDemo && storageWarning !== ''
-              ? 'tmsg-row tmsg-row-warn'
-              : 'tmsg-row tmsg-row-ok'
-          }
-        >
-          {syncText}
+        <Box className="tmsg-row">
+          <span className={syncLabel.cls}>{syncLabel.text}</span>
         </Box>
         <Box className="tmsg-row">
           {[

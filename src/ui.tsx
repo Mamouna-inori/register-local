@@ -582,6 +582,8 @@ export function ToggleButton(
 export function AmountKeypad(
   props: {
     label: string; value: number; disabled?: boolean;
+    /** 値欄の単位（省略時は円。在庫数などは「点」） */
+    unit?: string;
     onChange: (value: number) => void;
   },
 ) {
@@ -605,8 +607,8 @@ export function AmountKeypad(
     <div className="tkeypad">
       <div className="tkeypad-head">
         <span className="tkeypad-label">{props.label}</span>
-        <span className="tkeypad-value" aria-label={`${props.label} ${props.value}円`}>
-          {props.value.toLocaleString()}円
+        <span className="tkeypad-value" aria-label={`${props.label} ${props.value}${props.unit ?? '円'}`}>
+          {props.value.toLocaleString()}{props.unit ?? '円'}
         </span>
       </div>
       <div className="tkeypad-keys">
@@ -711,6 +713,130 @@ export function isSelectScreenOpen(): boolean {
 }
 let selectScreenSeq = 0;
 
+
+/** 案内設定風の設定行（exe 10-300形案内設定: 左に青ベベルのラベルボタン、
+ * 右に黒地白罫の値表示欄）。ラベルボタンを押すと入力画面へ遷移する。
+ * extra は値欄の横に置く増減UIなど。無効時も凹み＋音だけは出る。 */
+export function SettingRow(
+  props: {
+    label: string; value: React.ReactNode; disabled?: boolean;
+    extra?: React.ReactNode; ariaLabel?: string;
+    onOpen: () => void;
+  },
+) {
+  const press = usePressTransition();
+  return (
+    <div className="tsetting-row">
+      <button
+        type="button"
+        className={press.pressed ? 'tbtn tsetting-label tbtn-pressed' : 'tbtn tsetting-label'}
+        aria-disabled={props.disabled || undefined}
+        aria-label={props.ariaLabel ?? `${props.label}を設定`}
+        onClick={() => { if (!props.disabled) press.run(props.onOpen); }}
+      >
+        {props.label}
+      </button>
+      <div className="tsetting-value">
+        <span className="tsetting-value-text">{props.value}</span>
+      </div>
+      {props.extra}
+    </div>
+  );
+}
+
+/** 設定行から開く全画面の入力画面（Select置換・価格設定と同方式:
+ * 上下帯はそのまま、画面コード＋平体タイトル、走査ラグ、
+ * ブラウザの戻るで元のフォームへ戻る）。設定で反映、戻るで変更なし。
+ * 設定ボタンは有効時のみ点滅誘導（無効時は凹み＋音のみ）。 */
+export function SettingScreen(
+  props: {
+    code?: string; title: string; setDisabled?: boolean;
+    note?: string; bodyClassName?: string;
+    actionsLeft?: React.ReactNode;
+    onClose: () => void; onSet: () => void;
+    onKeyDown?: (e: KeyboardEvent) => void;
+    children?: React.ReactNode;
+  },
+) {
+  const press = usePressTransition();
+  const [pressKey, setPressKey] = useState('');
+  const idRef = useRef(0);
+  const closedRef = useRef(false);
+  const close = () => {
+    if (closedRef.current) return;
+    closedRef.current = true;
+    const s = window.history.state as { timsId?: number } | null;
+    if (s?.timsId === idRef.current) {
+      window.history.replaceState({ timsConsumed: true }, '');
+    }
+    props.onClose();
+  };
+  useEffect(() => {
+    openSelectScreens += 1;
+    idRef.current = -(++selectScreenSeq);
+    window.history.pushState(
+      { timsScreen: 'SETTING', timsId: idRef.current },
+      '',
+    );
+    const onPop = () => {
+      if (closedRef.current) return;
+      closedRef.current = true;
+      props.onClose();
+    };
+    window.addEventListener('popstate', onPop);
+    const onKey = props.onKeyDown;
+    if (onKey) window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('popstate', onPop);
+      if (onKey) window.removeEventListener('keydown', onKey);
+      openSelectScreens -= 1;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return (
+    <div className="tselect-screen" role="dialog" aria-label={props.title}>
+      <div className="tselect-title-row">
+        <span className="tselect-code">{props.code ?? 'C07AB'}</span>
+        <span className="ttitle">{props.title}</span>
+      </div>
+      <div className={['tsetting-screen-body', props.bodyClassName ?? ''].join(' ')}>
+        {props.children}
+      </div>
+      {props.note && <ScreenNote>{props.note}</ScreenNote>}
+      <div className="toperation-row">
+        <button
+          type="button"
+          className={press.pressed && pressKey === 'back' ? 'tbtn tbtn-pressed' : 'tbtn'}
+          onClick={() => { setPressKey('back'); press.run(close); }}
+        >
+          戻る
+        </button>
+        {props.actionsLeft}
+        <span style={{ flex: 1 }} />
+        <button
+          type="button"
+          className={[
+            'tbtn',
+            props.setDisabled ? '' : 'tbtn-set-blink',
+            press.pressed && pressKey === 'set' ? 'tbtn-pressed' : '',
+          ].join(' ')}
+          aria-disabled={props.setDisabled || undefined}
+          onClick={() => {
+            if (props.setDisabled) return;
+            setPressKey('set');
+            press.run(() => {
+              close();
+              props.onSet();
+            });
+          }}
+        >
+          設定
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /** 選択はドロップダウンではなく全画面の選択画面で行う（TIMS方式）。
  * シェル内（上部帯と下部黒帯の間）に画面コード＋平体タイトル付きで出し、
  * 選択肢はexeの選択画面同様ベベルボタンの格子、選択中は黄色地凹み。
@@ -729,6 +855,8 @@ export function Select(
     onChangeMultiple?: (values: string[]) => void;
     /** 選択画面の下部（操作段の上）に出す水色注記（※は自動付与） */
     note?: string;
+    /** 指定時は閉状態を案内設定風の設定行（ラベルボタン＋値欄）で表示 */
+    settingLabel?: string;
   },
 ) {
   const [open, setOpen] = useState(false);
@@ -868,16 +996,27 @@ export function Select(
       </div>
     );
   }
+  const openSelect = () => {
+    setPending(undefined);
+    setPendingMulti([...multiValues]);
+    setOpen(true);
+  };
+  if (props.settingLabel) {
+    return (
+      <SettingRow
+        label={props.settingLabel}
+        value={closedLabel}
+        disabled={props.disabled}
+        onOpen={openSelect}
+      />
+    );
+  }
   return (
     <button
       type="button"
       className={press.pressed ? 'tbtn tselect-btn tbtn-pressed' : 'tbtn tselect-btn'}
       aria-disabled={props.disabled || undefined}
-      onClick={() => { if (!props.disabled) press.run(() => {
-        setPending(undefined);
-        setPendingMulti([...multiValues]);
-        setOpen(true);
-      }); }}
+      onClick={() => { if (!props.disabled) press.run(openSelect); }}
     >
       <span>{closedLabel}</span>
       <span aria-hidden="true">▼</span>
@@ -977,21 +1116,15 @@ export function PriceField(
     );
   }
   return (
-    <div className="tfield">
-      <span className="tfield-label">{props.label}</span>
-      <button
-        type="button"
-        className={press.pressed ? 'tbtn tselect-btn tprice-btn tbtn-pressed' : 'tbtn tselect-btn tprice-btn'}
-        aria-label={`${props.label} ${props.value.toLocaleString()}円。押してテンキーで変更`}
-        onClick={() => press.run(() => {
-          setPending(props.value);
-          setOpen(true);
-        })}
-      >
-        <span className="tprice-value">{props.value.toLocaleString()}円</span>
-        <span aria-hidden="true">▼</span>
-      </button>
-    </div>
+    <SettingRow
+      label={props.label}
+      value={`${props.value.toLocaleString()}円`}
+      ariaLabel={`${props.label} ${props.value.toLocaleString()}円。押してテンキーで変更`}
+      onOpen={() => {
+        setPending(props.value);
+        setOpen(true);
+      }}
+    />
   );
 }
 
