@@ -596,32 +596,74 @@ table.tsummary-compact th,table.tsummary-compact td{height:22px;padding:0 6px}
   .tscan-overlay{display:none}
 }
 
-/* ---- 案内設定風の設定行（左:青ベベルラベルボタン／右:黒地白罫の値欄） ---- */
-.tsetting-row{
-  display:flex;align-items:stretch;gap:6px;width:100%;
-  background:#000;border:1px solid var(--line);padding:5px;
+/* ---- 案内設定表（exe C07AA_T 10-300形3次車「案内設定」オマージュ:
+   blackPanel(0,26,800x344)黒地の上に白罫の表。ボタンは110幅パネル内の
+   105x46青ベベル、値セルは行高22の罫セル（上段は見出し列118/値列440）、
+   グループ間はsplitPanel(0,196,800x1)の点線区切り、注記はinfoLabel
+   (51,270,279x38)水色。1つの表に統合し、罫はcollapseで共有する） ---- */
+.tsetting-table-wrap{
+  background:#000;border:1px solid var(--line);width:100%;
 }
+.tsetting-table{
+  display:table;width:100%;border-collapse:collapse;table-layout:fixed;
+  background:#000;color:#fff;
+}
+.tsetting-row{display:table-row}
+.tsetting-row>*{
+  display:table-cell;border:1px solid var(--line);vertical-align:middle;
+}
+/* 表の外枠はwrap側の罫と重ねない（collapse相当の見た目） */
+.tsetting-row:first-child>*{border-top:0}
+.tsetting-row>*:first-child{border-left:0}
+.tsetting-row>*:last-child{border-right:0}
+.tsetting-table>.talert{
+  display:table-caption;caption-side:bottom;
+  border-top:1px solid var(--line);border-radius:0;
+}
+/* 点線区切り（exe splitPanel） */
+.tsetting-separator>*{border-top:1px dotted var(--line)}
+/* 左セル: exeの110幅パネル＋中の105x46ボタン */
+.tsetting-btncell{width:118px;padding:2px}
 .tsetting-label{
-  flex:0 0 118px;min-height:52px;padding:4px 6px;font-size:17px;
+  width:100%;min-height:46px;height:46px;padding:2px 4px;font-size:17px;
+  white-space:nowrap;
 }
-.tsetting-value{
-  flex:1;min-width:0;display:flex;align-items:center;
-  background:#000;border:1px solid var(--line);color:#fff;
-  padding:4px 10px;min-height:52px;
+/* 右セル: 値表示＋副セル（増減UI・トグル、左罫で区切る） */
+.tsetting-value{padding:0}
+.tsetting-value-inner{
+  display:flex;align-items:center;min-height:50px;min-width:0;
 }
 .tsetting-value-text{
-  min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  flex:1;padding:4px 10px;min-width:0;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
 }
-.tsetting-stock-ctrl{display:inline-flex;align-items:center;gap:4px;flex:0 0 auto}
-.tsetting-stock-ctrl .ticon-btn{width:44px;min-width:44px;min-height:52px;padding:0}
+.tsetting-stock-ctrl{
+  display:flex;align-items:stretch;gap:0;flex:0 0 auto;align-self:stretch;
+  border-left:1px solid var(--line);
+}
+.tsetting-stock-ctrl .ticon-btn{
+  width:44px;min-width:44px;min-height:46px;height:46px;padding:0;margin:2px;
+}
+/* 在庫無制限トグルは在庫数行の副セル内に統合（表の外に浮かせない） */
+.tsetting-stock-ctrl .tsetting-unlimited{
+  flex:1;min-width:0;min-height:46px;height:46px;margin:2px 2px 2px 0;
+  padding:2px 8px;gap:8px;font-size:15px;white-space:nowrap;
+}
+/* 表内の水色注記（exe infoLabel） */
+.tsetting-note{
+  border-top:1px dotted var(--line);padding:4px 10px;
+  color:var(--cyan);font-size:15px;line-height:1.35;
+}
 .tsetting-screen-body{
   flex:1;min-height:0;display:flex;flex-direction:column;gap:10px;
   padding:10px 12px;overflow:hidden;
 }
 .tsetting-screen-body.tprice-keypad-body{padding:10px 12px}
 @media (max-width:480px){
-  .tsetting-label{flex-basis:96px;font-size:16px}
-  .tsetting-stock-ctrl .ticon-btn{width:38px;min-width:38px}
+  .tsetting-btncell{width:100px}
+  .tsetting-label{font-size:16px}
+  .tsetting-stock-ctrl .ticon-btn{width:40px;min-width:40px}
+  .tsetting-stock-ctrl .tsetting-unlimited{font-size:14px;padding:2px 4px;gap:4px}
 }
 /* ---- 下部帯の状態ラベル（10-300形: 灰色表示行の中の緑地「オンライン」） ---- */
 .tmsg-label{

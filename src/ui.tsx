@@ -714,32 +714,40 @@ export function isSelectScreenOpen(): boolean {
 let selectScreenSeq = 0;
 
 
-/** 案内設定風の設定行（exe 10-300形案内設定: 左に青ベベルのラベルボタン、
- * 右に黒地白罫の値表示欄）。ラベルボタンを押すと入力画面へ遷移する。
- * extra は値欄の横に置く増減UIなど。無効時も凹み＋音だけは出る。 */
+/** 案内設定風の設定行（exe C07AA_T 10-300形3次車「案内設定」:
+ * 黒地白罫の1つの表の行。左セルは110幅パネル内の105x46青ベベル
+ * ラベルボタン、右セルは値表示欄。ラベルボタンを押すと入力画面へ
+ * 遷移する。extra は値セル内の副セル（増減UI・トグルなど）。
+ * 無効時も凹み＋音だけは出る。 */
 export function SettingRow(
   props: {
     label: string; value: React.ReactNode; disabled?: boolean;
     extra?: React.ReactNode; ariaLabel?: string;
+    /** exe splitPanel（点線区切り）をこの行の上に入れる */
+    separator?: boolean;
     onOpen: () => void;
   },
 ) {
   const press = usePressTransition();
   return (
-    <div className="tsetting-row">
-      <button
-        type="button"
-        className={press.pressed ? 'tbtn tsetting-label tbtn-pressed' : 'tbtn tsetting-label'}
-        aria-disabled={props.disabled || undefined}
-        aria-label={props.ariaLabel ?? `${props.label}を設定`}
-        onClick={() => { if (!props.disabled) press.run(props.onOpen); }}
-      >
-        {props.label}
-      </button>
-      <div className="tsetting-value">
-        <span className="tsetting-value-text">{props.value}</span>
+    <div className={props.separator ? 'tsetting-row tsetting-separator' : 'tsetting-row'}>
+      <div className="tsetting-btncell">
+        <button
+          type="button"
+          className={press.pressed ? 'tbtn tsetting-label tbtn-pressed' : 'tbtn tsetting-label'}
+          aria-disabled={props.disabled || undefined}
+          aria-label={props.ariaLabel ?? `${props.label}を設定`}
+          onClick={() => { if (!props.disabled) press.run(props.onOpen); }}
+        >
+          {props.label}
+        </button>
       </div>
-      {props.extra}
+      <div className="tsetting-value">
+        <div className="tsetting-value-inner">
+          <span className="tsetting-value-text">{props.value}</span>
+          {props.extra}
+        </div>
+      </div>
     </div>
   );
 }
