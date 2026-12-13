@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  aggregate, allocateSetPrice, buildSaleLine, canAddToCart,
+  aggregate, allocateSetPrice, buildSaleLine, canAddToCart, maxCartQty,
   isLowCash, orderUsersSelfFirst, remainingStock, settlementProgress, userItemSales,
 } from './ledger';
 import { Item, LedgerEntry, normalizeItem } from './types';
@@ -538,6 +538,25 @@ describe('セット頒布物', () => {
     // セット2組がカートにあると単品は追加できない
     expect(canAddToCart(scarce, { set: 2 }, scarceItems, agg)).toBe(false);
     expect(canAddToCart(scarce, { set: 1 }, scarceItems, agg)).toBe(true);
+  });
+
+  it('数量設定の上限は他カート品目の消費を差し引く（自分自身は除く）', () => {
+    const scarce: Item = { ...book, stock: 5 };
+    const scarceItems = [scarce, sticker, set];
+    const agg = aggregate([], users);
+    // 空カート: 単品は在庫そのまま、セットは構成品（book）で律速
+    expect(maxCartQty(scarce, {}, scarceItems, agg)).toBe(5);
+    expect(maxCartQty(set, {}, scarceItems, agg)).toBe(5);
+    // 単品2冊がカートにあるとセット上限は3、自分自身の数量は上限を下げない
+    expect(maxCartQty(set, { book: 2 }, scarceItems, agg)).toBe(3);
+    expect(maxCartQty(scarce, { book: 2 }, scarceItems, agg)).toBe(5);
+    expect(maxCartQty(set, { set: 2 }, scarceItems, agg)).toBe(5);
+    // セット2組がカートにあると単品上限は3
+    expect(maxCartQty(scarce, { set: 2 }, scarceItems, agg)).toBe(3);
+    // 無制限は null、構成品不明は0
+    expect(maxCartQty(sticker, {}, scarceItems, agg)).toBeNull();
+    const broken: Item = { ...set, id: 'set9', components: [{ itemId: 'gone', qty: 1 }] };
+    expect(maxCartQty(broken, {}, [broken], agg)).toBe(0);
   });
 
   it('オブジェクト形式 components を正規化し重複を合算する', () => {

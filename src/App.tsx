@@ -31,7 +31,7 @@ import {
 } from './lib/types';
 import { makeChange, settleAllocation } from './lib/money';
 import {
-  Aggregate, aggregate, buildSaleLine, canAddToCart, ledgerToCsv,
+  Aggregate, aggregate, buildSaleLine, ledgerToCsv, maxCartQty,
   orderUsersSelfFirst, remainingStock, isLowCash, settlementProgress, userItemSales,
 } from './lib/ledger';
 import {
@@ -190,6 +190,8 @@ function FullScreen(props: {
   code: string;
   title: string;
   onClose: () => void;
+  /** 入力破棄確認の対象にするか（会計確認など即時反映画面は false） */
+  trackDirty?: boolean;
   children: React.ReactNode;
 }) {
   const [dirty, setDirty] = useState(false);
@@ -270,14 +272,14 @@ function FullScreen(props: {
   return (
     <Box
       sx={{ height: '100%', minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}
-      onChangeCapture={() => setDirty(true)}
+      onChangeCapture={() => { if (props.trackDirty !== false) setDirty(true); }}
       onClickCapture={(e: React.MouseEvent) => {
         const btn = (e.target as HTMLElement).closest('button');
         if (!btn) return;
         // 全画面選択（Select置換）内のボタンは選択画面自身が処理する
         if (btn.closest('.tselect-screen')) return;
         const label = (btn.textContent ?? '').trim();
-        if (!CLOSE_LABELS.includes(label) && btn.closest('[data-screen-body]')) {
+        if (props.trackDirty !== false && !CLOSE_LABELS.includes(label) && btn.closest('[data-screen-body]')) {
           setDirty(true);
         }
         if (CLOSE_LABELS.includes(label)) {
@@ -850,6 +852,215 @@ interface ChangeResult {
   /** レジ残高＋受取分（実際に渡せる金種の上限） */
   available: Counts;
   actor: string;
+}
+
+
+/**
+ * 数量設定画面（レジで頒布物を押すと開く全画面）。
+ * 初期値はカート内数量（無ければ1）。−＋増減とテンキー直接入力、
+ * 単価×数量の小計表示。在庫上限（セット構成品競合含む）超過は
+ * 警告して設定不可。0個で設定するとカートから外れる。
+ */
+function QuantityScreen(props: {
+  item: Item;
+  initialQty: number;
+  /** 入れられる最大数量（null=無制限） */
+  maxQty: number | null;
+  onClose: () => void;
+  onSet: (qty: number) => void;
+}) {
+  const [qty, setQty] = useState(props.initialQty);
+  const over = props.maxQty !== null && qty > props.maxQty;
+  const clamp = (n: number) => Math.max(0, Math.min(9999, Math.trunc(n) || 0));
+  return (
+    <SettingScreen
+      code="D01AB"
+      title="数量設定"
+      setDisabled={over}
+      note={
+        props.maxQty === null
+          ? '在庫は無制限です。0個で設定するとカートから外れます。'
+          : `在庫上限は${props.maxQty}点です。0個で設定するとカートから外れます。`
+      }
+      onClose={props.onClose}
+      onSet={() => props.onSet(qty)}
+      onKeyDown={(e) => {
+        if (/^[0-9]$/.test(e.key)) {
+          setQty((v) => clamp(Number(`${v || ''}${e.key}`)));
+        } else if (e.key === 'Backspace') {
+          setQty((v) => Math.trunc(v / 10));
+        }
+      }}
+    >
+      <div className="tqty-layout">
+        <div className="ttable-wrap">
+          <table className="ttable tqty-table">
+            <tbody>
+              <tr>
+                <th className="col-qty-label">頒布物</th>
+                <td><span className="tqty-name" title={props.item.name}>{props.item.name}</span></td>
+              </tr>
+              <tr>
+                <th>単価</th>
+                <td className="num">{yen(props.item.price)}</td>
+              </tr>
+              <tr>
+                <th>数量</th>
+                <td className="ctr">
+                  <span className="tcount-ctrl tqty-ctrl">
+                    <IconButton
+                      size="small"
+                      aria-label="数量を1点減らす"
+                      disabled={qty <= 0}
+                      onClick={() => setQty((v) => clamp(v - 1))}
+                    >
+                      <RemoveIcon />
+                    </IconButton>
+                    <span className="tqty-value" aria-label={`数量 ${qty}点`}>{qty}点</span>
+                    <IconButton
+                      size="small"
+                      aria-label="数量を1点増やす"
+                      onClick={() => setQty((v) => clamp(v + 1))}
+                    >
+                      <AddIcon />
+                    </IconButton>
+                  </span>
+                </td>
+              </tr>
+              <tr className="ttotal">
+                <th>小計</th>
+                <td className="num">{yen(props.item.price * qty)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        {over && (
+          <Alert severity="error">
+            在庫が足りません（上限{props.maxQty}点）
+          </Alert>
+        )}
+        <AmountKeypad
+          label="数量"
+          unit="点"
+          value={qty}
+          onChange={(v) => setQty(clamp(v))}
+        />
+      </div>
+    </SettingScreen>
+  );
+}
+
+/**
+ * 会計確認画面（レジ「次へ」→ここ→金種入力 C01AA→お釣り C01AB）。
+ * カート明細表（行タップで数量設定へ、削除可）と合計を表示する。
+ */
+function CartConfirmScreen(props: {
+  lines: SaleLine[];
+  total: number;
+  count: number;
+  onClose: () => void;
+  onNext: () => void;
+  onClear: () => void;
+  onEditQty: (itemId: string) => void;
+  onRemove: (itemId: string) => void;
+  /** 数量設定画面（開いている間だけ渡す。Select置換と同方式の重ね表示） */
+  qtyScreen?: React.ReactNode;
+}) {
+  const pager = usePager(props.lines.length, 52, { reservedHeight: 50 });
+  return (
+    <FullScreen code="C01AA" title="会計確認" trackDirty={false} onClose={props.onClose}>
+      <ScreenBody>
+        {props.lines.length === 0 ? (
+          <ScreenNote>カートは空です。「戻る」でレジへ戻ってください。</ScreenNote>
+        ) : (
+          <div
+            className="ttable-wrap tconfirm-wrap"
+            ref={pager.ref}
+          >
+            <table className="ttable tconfirm-table">
+              <thead>
+                <tr>
+                  <th>頒布物</th>
+                  <th className="num col-confirm-price">単価</th>
+                  <th className="num col-confirm-qty">数量</th>
+                  <th className="num col-confirm-amount">金額</th>
+                  <th className="ctr col-confirm-action">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {props.lines.slice(pager.start, pager.end).map((l) => (
+                  <tr
+                    key={l.itemId}
+                    className="tconfirm-row"
+                    onClick={() => props.onEditQty(l.itemId)}
+                  >
+                    <td>
+                      <span className="tcart-name">{l.name}</span>
+                      {l.allocations && l.allocations.length > 0 ? (
+                        <span className="tcart-recipient">
+                          按分: {l.allocations.map((a) => `${a.recipient} ${yen(a.amount)}`).join('・')}
+                        </span>
+                      ) : (
+                        <span className="tcart-recipient">
+                          受取: {(l.recipients ?? [l.recipient]).join('・')}
+                        </span>
+                      )}
+                    </td>
+                    <td className="num">{yen(l.price)}</td>
+                    <td className="num">{l.qty}</td>
+                    <td className="num">{yen(l.price * l.qty)}</td>
+                    <td className="ctr">
+                      <Button
+                        size="small"
+                        className="tbtn-immediate"
+                        aria-label={`${l.name}をカートから削除`}
+                        onClick={(e: React.MouseEvent) => {
+                          e.stopPropagation();
+                          props.onRemove(l.itemId);
+                        }}
+                      >
+                        削除
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+                <tr className="ttotal">
+                  <td>合計（{props.count}点）</td>
+                  <td />
+                  <td />
+                  <td className="num">{yen(props.total)}</td>
+                  <td />
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        )}
+      </ScreenBody>
+      <ScreenNote>行を押すと数量を変更できます。</ScreenNote>
+      <ConfirmGuide verb="内容を確認後" action="次へ" />
+      <ScreenActions>
+        <Button onClick={props.onClose}>戻る</Button>
+        <PageNav pager={pager} />
+        <Box sx={{ flex: 1 }} />
+        <Button
+          color="inherit"
+          disabled={props.lines.length === 0}
+          onClick={props.onClear}
+        >
+          カートを空にする
+        </Button>
+        <Button
+          variant="contained"
+          className={props.lines.length > 0 ? 'tbtn-set-blink' : undefined}
+          disabled={props.lines.length === 0}
+          onClick={props.onNext}
+        >
+          次へ
+        </Button>
+      </ScreenActions>
+      {props.qtyScreen}
+    </FullScreen>
+  );
 }
 
 function CheckoutScreen(props: {
@@ -2170,6 +2381,10 @@ export default function App() {
   const [notice, setNotice] = useState('');
   const [wakeLock, setWakeLock] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
+  // 会計確認画面（レジ「次へ」→確認→金種入力→お釣り）
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  // 数量設定画面の対象（レジ／会計確認のどちらからでも開く）
+  const [qtyTargetId, setQtyTargetId] = useState<string | null>(null);
   // 会計確定後のお釣り表示画面（確定時点のスナップショット）
   const [changeResult, setChangeResult] = useState<ChangeResult | null>(null);
   const [reserveOpen, setReserveOpen] = useState(false);
@@ -2361,9 +2576,6 @@ export default function App() {
   );
   const historyPager = usePager(eventData.entries.length, 56); // 実測域は見出し行の下
   const cashPager = usePager(users.length, 52, { reservedHeight: 26 });
-  const cartPager = usePager(
-    Object.entries(cart).filter(([, q]) => q > 0).length, 44, { reservedHeight: 70 }, // 見出し行+合計行
-  );
   // 集計はセクション単位ページング（高さ測定用にダミーcountで使う）
   const summaryPagerRaw = usePager(9999, 1);
 
@@ -2389,20 +2601,29 @@ export default function App() {
   const cartTotal = cartLines.reduce((s, l) => s + l.price * l.qty, 0);
   const cartCount = cartLines.reduce((s, l) => s + l.qty, 0);
 
-  const addToCart = (item: Item) => {
-    // 単品とセットで構成品在庫を共有するため、カート内消費も含めて判定する
-    if (!canAddToCart(item, cart, eventData.items, agg)) {
-      setNotice('在庫が足りません');
-      return;
-    }
-    setCart({ ...cart, [item.id]: (cart[item.id] ?? 0) + 1 });
-  };
   const setCartQty = (itemId: string, qty: number) => {
     const next = { ...cart };
     if (qty <= 0) delete next[itemId];
     else next[itemId] = qty;
     setCart(next);
   };
+  // 数量設定画面（レジ／会計確認の両方から開く。開いている間だけ生成する）
+  const qtyItem = qtyTargetId
+    ? eventData.items.find((i) => i.id === qtyTargetId) ?? null
+    : null;
+  const qtyScreenNode = qtyItem ? (
+    <QuantityScreen
+      key={qtyItem.id}
+      item={qtyItem}
+      initialQty={cart[qtyItem.id] ?? 1}
+      maxQty={maxCartQty(qtyItem, cart, eventData.items, agg)}
+      onClose={() => setQtyTargetId(null)}
+      onSet={(qty) => {
+        setCartQty(qtyItem.id, qty);
+        setQtyTargetId(null);
+      }}
+    />
+  ) : null;
 
   const addUser = async (name: string, modes: ModeId[], selectAfter: boolean) => {
     if (!mode) return;
@@ -2662,78 +2883,6 @@ export default function App() {
   // ---------- メイン画面 ----------
   const visibleItems = eventData.items.filter((i) => showArchived || !i.archived);
 
-  const cartPanel = (
-    <Paper variant="outlined" className="tcart-panel">
-      <Box className="tcart-head">
-        <Typography variant="h6">カート（{cartCount}点）</Typography>
-      </Box>
-      {cartLines.length === 0 ? (
-        <>
-          <ScreenNote>頒布物をタップしてカートに追加してください。</ScreenNote>
-          <Box className="tcart-actions" sx={{ mt: 'auto' }}>
-            <Button variant="contained" disabled>会計へ</Button>
-          </Box>
-        </>
-      ) : (
-        <>
-          <div className="ttable-wrap" ref={cartPager.ref} style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
-            <table className="ttable tcart-table">
-              <thead>
-                <tr><th>頒布物</th><th className="ctr col-count-ctrl">数量</th><th className="num col-amount">金額</th></tr>
-              </thead>
-              <tbody>
-                {cartLines.slice(cartPager.start, cartPager.end).map((l) => (
-                  <tr key={l.itemId}>
-                    <td>
-                      <span className="tcart-name">{l.name}</span>
-                      {l.allocations && l.allocations.length > 0 ? (
-                        <span className="tcart-recipient">
-                          {yen(l.price)} / 按分: {l.allocations.map((a) => `${a.recipient} ${yen(a.amount)}`).join('・')}
-                        </span>
-                      ) : (
-                        <span className="tcart-recipient">{yen(l.price)} / 受取: {(l.recipients ?? [l.recipient]).join('・')}</span>
-                      )}
-                    </td>
-                    <td className="ctr">
-                      <span className="tcount-ctrl">
-                        <IconButton size="small" aria-label={`${l.name}を1点減らす`} onClick={() => setCartQty(l.itemId, l.qty - 1)}>
-                          <RemoveIcon />
-                        </IconButton>
-                        <Typography component="span" sx={{ minWidth: 28, textAlign: 'center' }}>{l.qty}</Typography>
-                        <IconButton
-                          size="small"
-                          aria-label={`${l.name}を1点増やす`}
-                          onClick={() => {
-                            const item = eventData.items.find((i) => i.id === l.itemId);
-                            if (item) addToCart(item);
-                          }}
-                        >
-                          <AddIcon />
-                        </IconButton>
-                      </span>
-                    </td>
-                    <td className="num">{yen(l.price * l.qty)}</td>
-                  </tr>
-                ))}
-                <tr className="ttotal">
-                  <td>合計</td><td />
-                  <td className="num">{yen(cartTotal)}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <Box className="tcart-actions">
-            <PageNav pager={cartPager} />
-            <Button color="inherit" className="tbtn-immediate" onClick={() => setCart({})}>カートを空にする</Button>
-            <Button variant="contained" className={cartCount > 0 ? 'tbtn-set-blink' : undefined} disabled={cartCount === 0} onClick={() => setCheckoutOpen(true)}>
-              会計へ
-            </Button>
-          </Box>
-        </>
-      )}
-    </Paper>
-  );
-
   const confirmSetup = () => {
     if (effectiveStep === 'mode' && pendingMode) {
       if (pendingMode !== mode) {
@@ -2835,7 +2984,7 @@ export default function App() {
     <Box component="footer" aria-label="下部帯" className="tbottom-band">
       <Button
         className="tbottom-btn"
-        disabled={subScreenOpen || !setupComplete}
+        disabled={subScreenOpen || qtyTargetId !== null || !setupComplete}
         aria-current={!effectiveStep && tab === 'menu' ? 'page' : undefined}
         onClick={() =>
           blinkThen(() => {
@@ -2849,7 +2998,7 @@ export default function App() {
       </Button>
       <Button
         className="tbottom-btn tbottom-btn-register"
-        disabled={subScreenOpen || !mode || !user || !currentEvent}
+        disabled={subScreenOpen || qtyTargetId !== null || !mode || !user || !currentEvent}
         aria-current={!effectiveStep && tab === 'register' ? 'page' : undefined}
         onClick={() =>
           blinkThen(() => {
@@ -3005,10 +3154,11 @@ export default function App() {
                     return (
                       <Button
                         key={item.id}
-                        className={inCart > 0 ? 'titem-btn tbtn-immediate tbtn-selected' : 'titem-btn tbtn-immediate'}
+                        className={inCart > 0 ? 'titem-btn tbtn-selected' : 'titem-btn'}
                         aria-pressed={inCart > 0}
-                        disabled={soldOut}
-                        onClick={() => addToCart(item)}
+                        aria-label={`${item.name} 数量を設定`}
+                        disabled={soldOut && inCart === 0}
+                        onClick={() => setQtyTargetId(item.id)}
                       >
                         <span className="titem-title">
                           <span className="titem-name" title={item.name}>{item.name}</span>
@@ -3017,6 +3167,7 @@ export default function App() {
                           )}
                         </span>
                         {soldOut && <span className="titem-soldout">完売</span>}
+                        {inCart > 0 && <span className="titem-qty">×{inCart}</span>}
                         <span className="titem-price">{yen(item.price)}</span>
                       </Button>
                     );
@@ -3024,12 +3175,32 @@ export default function App() {
                 </Box>
               )}
               </Box>
-              <Box className="toperation-row">
+              <ScreenNote>
+                頒布物を押して数量を設定してください。
+              </ScreenNote>
+              <Box className="toperation-row tregister-actions">
                 <PageNav pager={registerPager} />
+                <Box sx={{ flex: 1 }} />
+                <div
+                  className="tregister-total"
+                  aria-label={`合計 ${yen(cartTotal)} ${cartCount}点`}
+                >
+                  <span>合計</span>
+                  <span className="tregister-total-amount">{yen(cartTotal)}</span>
+                  {cartCount > 0 && <span>（{cartCount}点）</span>}
+                </div>
+                <Button
+                  variant="contained"
+                  className={cartCount > 0 ? 'tbtn-set-blink' : undefined}
+                  disabled={cartCount === 0}
+                  onClick={() => setConfirmOpen(true)}
+                >
+                  次へ
+                </Button>
               </Box>
             </Box>
-            {cartPanel}
           </Box>
+          {!confirmOpen && qtyScreenNode}
           </>
         )}
 
@@ -3485,19 +3656,44 @@ export default function App() {
   );
 
   const subScreenOpen = Boolean(
-    checkoutOpen || changeResult || reserveOpen || withdrawOpen || adjustOpen || transferOpen ||
+    checkoutOpen || confirmOpen || changeResult || reserveOpen || withdrawOpen || adjustOpen || transferOpen ||
     settlementPay || itemScreen || eventScreenOpen || cancelTarget ||
     userNameScreen || userManageOpen || modeAddOpen,
   );
   const renderSubScreen = () => (
     <>
+  {confirmOpen && user && eventId && (
+    <CartConfirmScreen
+      lines={cartLines}
+      total={cartTotal}
+      count={cartCount}
+      onClose={() => setConfirmOpen(false)}
+      onNext={() => {
+        setConfirmOpen(false);
+        setCheckoutOpen(true);
+      }}
+      onClear={() => {
+        setCart({});
+        setConfirmOpen(false);
+      }}
+      onEditQty={(itemId) => {
+        if (soundOn) beep();
+        setQtyTargetId(itemId);
+      }}
+      onRemove={(itemId) => setCartQty(itemId, 0)}
+      qtyScreen={qtyScreenNode}
+    />
+  )}
   {checkoutOpen && user && eventId && (
     <CheckoutScreen
       lines={cartLines}
       total={cartTotal}
       drawer={agg.drawer}
       actor={user}
-      onClose={() => setCheckoutOpen(false)}
+      onClose={() => {
+        setCheckoutOpen(false);
+        setConfirmOpen(true);
+      }}
       onConfirm={(sale, adjust, result) => {
         writeEntry(eventId, sale);
         if (adjust) writeEntry(eventId, adjust);
@@ -3752,6 +3948,7 @@ export default function App() {
     ? [
         'sub',
         checkoutOpen ? 'checkout' : '',
+        confirmOpen ? 'confirm' : '',
         changeResult ? 'change' : '',
         reserveOpen ? 'reserve' : '',
         withdrawOpen ? 'withdraw' : '',
@@ -3835,7 +4032,7 @@ export default function App() {
             <Button
               className="tinitial-btn"
               aria-label="初期選択（モード選択）"
-              disabled={subScreenOpen || effectiveStep === 'mode'}
+              disabled={subScreenOpen || qtyTargetId !== null || effectiveStep === 'mode'}
               onClick={() => {
                 setSetupFromMenu(setupComplete);
                 setSetupEventOnly(false);

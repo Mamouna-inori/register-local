@@ -475,6 +475,42 @@ export function canAddToCart(
   return true;
 }
 
+/**
+ * この頒布物をカートに入れられる最大数量（数量設定画面の上限）。
+ * 自分自身のカート内数量は除き、他のカート品目（単品＋セット展開分）の
+ * 消費を差し引いて判定する。無制限なら null。
+ */
+export function maxCartQty(
+  item: Item,
+  cart: Record<string, number>,
+  allItems: Item[],
+  agg: Aggregate,
+): number | null {
+  const requirements = expandRequirements(item, allItems);
+  if (requirements.size === 0) return 0;
+  const byId = new Map(allItems.map((i) => [i.id, i]));
+  const otherConsumption = new Map<string, number>();
+  for (const [itemId, qty] of Object.entries(cart)) {
+    if (qty <= 0 || itemId === item.id) continue;
+    const cartItem = byId.get(itemId);
+    if (!cartItem) continue;
+    for (const [id, n] of expandRequirements(cartItem, allItems)) {
+      otherConsumption.set(id, (otherConsumption.get(id) ?? 0) + n * qty);
+    }
+  }
+  let result: number | null = null;
+  for (const [id, need] of requirements) {
+    const target = byId.get(id);
+    if (!target) return 0;
+    const remaining = remainingStock(target, agg, allItems);
+    if (remaining === null) continue;
+    const available = remaining - (otherConsumption.get(id) ?? 0);
+    const cap = Math.max(0, Math.floor(available / need));
+    result = result === null ? cap : Math.min(result, cap);
+  }
+  return result;
+}
+
 /** 台帳を CSV 文字列にする */
 export function ledgerToCsv(entries: LedgerEntry[], cancelledIds: Set<string>): string {
   const esc = (v: string | number | undefined) => {
