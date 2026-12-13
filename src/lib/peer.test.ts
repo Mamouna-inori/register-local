@@ -147,5 +147,7 @@ describe('切断告知', () => {
     expect(peer.getPeerState().disconnectSeq).toBe(seq + 1);
     peer.clearDisconnectNotice();
     expect(peer.getPeerState().disconnectNotice).toBe('');
+    // サーバー通信断フラグは通常時は立たない（告知を閉じても下部表示用）
+    expect(peer.getPeerState().serverOutage).toBe(false);
   });
 });

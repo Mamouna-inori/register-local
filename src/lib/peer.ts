@@ -34,9 +34,11 @@ export interface PeerState {
   disconnectSeq: number;
   /** 切断告知の種別（子機/サーバーは全画面表示、親機は赤帯のみ） */
   disconnectKind: '' | 'child' | 'server' | 'host';
+  /** サーバー方式で通信断・自動再接続中か（告知を閉じても下部表示に残す） */
+  serverOutage: boolean;
 }
 
-let state: PeerState = { role: 'none', peerCount: 0, pendingCount: 0, status: '', error: '', disconnectNotice: '', disconnectSeq: 0, disconnectKind: '' };
+let state: PeerState = { role: 'none', peerCount: 0, pendingCount: 0, status: '', error: '', disconnectNotice: '', disconnectSeq: 0, disconnectKind: '', serverOutage: false };
 const listeners = new Set<() => void>();
 export function getPeerState(): PeerState { return state; }
 export function subscribePeer(l: () => void): () => void {
@@ -509,7 +511,7 @@ export async function serverConnect(baseUrl: string, code: string): Promise<void
   serverSession.unsubscribe = subscribeStore(() => {
     if (serverSession && serverSession.pendingOps.length > 0) scheduleServerCommit();
   });
-  setState({ role: 'server-child', peerCount: 1, status: '親機サーバーに接続しました', error: '', disconnectNotice: '', disconnectKind: '' });
+  setState({ role: 'server-child', peerCount: 1, status: '親機サーバーに接続しました', error: '', disconnectNotice: '', disconnectKind: '', serverOutage: false });
   void serverPollLoop();
 }
 
@@ -581,17 +583,17 @@ async function serverPollLoop() {
       }
       if (session.outageAnnounced) {
         session.outageAnnounced = false;
-        setState({ error: '', disconnectNotice: '', disconnectKind: '', status: '親機サーバーに再接続しました' });
+        setState({ error: '', disconnectNotice: '', disconnectKind: '', serverOutage: false, status: '親機サーバーに再接続しました' });
       } else if (state.error) setState({ error: '' });
     } catch {
       if (serverSession !== session) return;
       const msg = '親機サーバーとの接続が切れています。再接続を試みています…（書き込みは送信待ちになります）';
       if (!session.outageAnnounced) {
         session.outageAnnounced = true;
-        setState({ error: msg });
+        setState({ error: msg, serverOutage: true });
         announceDisconnect(msg, 'server');
       } else {
-        setState({ error: msg });
+        setState({ error: msg, serverOutage: true });
       }
       await new Promise((r) => setTimeout(r, 3000));
     }
@@ -609,7 +611,9 @@ export function serverDisconnect(message: string, unexpected = false) {
   if (state.role === 'server-child') {
     setOpSender(null);
     setRemoteDb(null);
-    setState({ role: 'none', peerCount: 0, pendingCount: 0, status: message, error: '' });
+    setState({ role: 'none', peerCount: 0, pendingCount: 0, status: message, error: '', serverOutage: false });
+  } else if (state.serverOutage) {
+    setState({ serverOutage: false });
   }
   if (unexpected && message) announceDisconnect(message, 'server');
 }

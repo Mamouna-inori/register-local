@@ -3115,7 +3115,7 @@ function PeerScreen(props: { origin: PeerOrigin; onClose: () => void; onNotice: 
     child: [
       ['1', '「WebRTC 子機」を選び、親機の接続コードQRを読み取る（または貼り付ける）'],
       ['2', '応答コードを生成し、QRを親機で読み取ってもらう（またはコピーして送る）'],
-      ['3', '親機が受け付けると接続完了。親機のデータを表示・操作できる'],
+      ['3', '親機が受け付けると接続完了し、初期選択へ移る。親機のモードを選んで使う'],
       ['自分のデータ', '上書きされない。切断すると自分のデータ表示に戻る'],
       ['切断時', '再ペアリングが必要（接続コードの発行からやり直し）'],
     ],
@@ -3123,7 +3123,7 @@ function PeerScreen(props: { origin: PeerOrigin; onClose: () => void; onNotice: 
       ['1', '親機PCにNode.js（18以上）を入れ、この画面の「server.mjs をダウンロード」で取得して置く'],
       ['2', '下のコマンドで起動すると、ペアリングコードと子機用URLが表示される'],
       ['3', '子機は同じWi-Fi／テザリング／Tailscale経由でそのURL（http://親機IP:8787/）を開く'],
-      ['4', '「親機サーバーへ接続」でURLと6桁コードを入れて接続する'],
+      ['4', '「親機サーバーへ接続」でURLと6桁コードを入れて接続する。接続完了で初期選択へ移る'],
       ['正のデータ', 'サーバーの tims-db.json。移行は接続後の送る／取り込むボタンで'],
       ['注意', 'httpsページからはhttpのLANサーバーへ直接つなげない。子機は必ず親機URLから開く'],
     ],
@@ -3325,6 +3325,48 @@ export default function App() {
       requestErrorBeep();
     }
   }, [peerState.disconnectSeq]);
+  // 子機（WebRTC／サーバーとも）の接続が完了したら初期選択へ遷移する
+  // （親機・サーバーのモード一覧から選び直す。選択済みでも同様）。
+  // 接続完了表示を一瞬見せるため遷移待ち240msを置き、走査は
+  // ScanTransition（画面キー変化）で出す。接続中画面を開き直しただけ
+  // （役割が変わらない）では遷移しない。サーバー自動再接続（役割不変）も
+  // 遷移しないが、切断画面の「再接続」でつなぎ直した場合は遷移する。
+  const prevPeerRole = useRef(peerState.role);
+  useEffect(() => {
+    const prev = prevPeerRole.current;
+    prevPeerRole.current = peerState.role;
+    const wasChild = prev === 'child' || prev === 'server-child';
+    const isChild = peerState.role === 'child' || peerState.role === 'server-child';
+    if (wasChild || !isChild) return;
+    const id = setTimeout(() => {
+      const r = getPeerState().role;
+      if (r !== 'child' && r !== 'server-child') return;
+      setPeerOrigin(null);
+      setPeerInitialView(undefined);
+      setCheckoutOpen(false);
+      setConfirmOpen(false);
+      setQtyTargetId(null);
+      setChangeResult(null);
+      setReserveOpen(false);
+      setWithdrawOpen(false);
+      setAdjustOpen(false);
+      setTransferOpen(false);
+      setSettlementPay(null);
+      setItemScreen(null);
+      setEventScreenOpen(false);
+      setCancelTarget(null);
+      setUserManageOpen(false);
+      setUserNameScreen(null);
+      setModeAddOpen(false);
+      setCart({});
+      setSetupFromMenu(false);
+      setSetupEventOnly(false);
+      setSetupStep('mode');
+      setNotice('接続しました。モードを選んでください');
+    }, 240);
+    return () => clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [peerState.role]);
 
   useWakeLock(wakeLock);
 
@@ -3517,11 +3559,20 @@ export default function App() {
 
   // 選択画面に入ったら保存済み選択を初期選択状態にする
   useEffect(() => {
-    if (effectiveStep === 'mode') setPendingMode(mode);
+    if (effectiveStep === 'mode') setPendingMode(modeValid ? mode : null);
     if (effectiveStep === 'user') setPendingUser(user);
     if (effectiveStep === 'event') setPendingEvent(eventId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveStep]);
+  // 子機接続で親機DBに切り替わり、選択中（仮選択）のモードが一覧に
+  // 無くなったら仮選択を外す（存在しないモードで「次へ」を押せないように）
+  const modeIdsKey = modeIds.join(',');
+  useEffect(() => {
+    if (effectiveStep === 'mode' && pendingMode && !modeIds.includes(pendingMode)) {
+      setPendingMode(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveStep, pendingMode, modeIdsKey]);
 
   const cartLines: SaleLine[] = Object.entries(cart)
     .map(([itemId, qty]) => {
@@ -3870,7 +3921,7 @@ export default function App() {
     }
   };
   const setupNextDisabled =
-    (effectiveStep === 'mode' && !pendingMode) ||
+    (effectiveStep === 'mode' && (!pendingMode || !modeIds.includes(pendingMode))) ||
     (effectiveStep === 'user' && !pendingUser) ||
     (effectiveStep === 'event' && !pendingEvent);
   const setupComplete = Boolean(mode && user && currentEvent);
@@ -3934,12 +3985,12 @@ export default function App() {
         ? 'レジ金不足　予備金を投入してください'
         : ''
     : '';
-  const noticeIsError = /足りません|できません|エラー/.test(notice) || Boolean(stateError) || Boolean(peerState.disconnectNotice);
+  const noticeIsError = /足りません|できません|エラー/.test(notice) || Boolean(stateError) || Boolean(peerState.disconnectNotice) || peerState.serverOutage;
   const storageWarning = getStorageWarning();
   // 10-300形風: 灰色表示行の中に状態ラベル（正常=緑地）
   const syncLabel = peerState.disconnectNotice && peerState.role === 'none'
     ? { text: '切断（自分のデータ）', cls: 'tmsg-label tmsg-label-error' }
-    : peerState.disconnectNotice && peerState.role === 'server-child'
+    : peerState.serverOutage && peerState.role === 'server-child'
       ? { text: 'サーバー切断・再接続中', cls: 'tmsg-label tmsg-label-error' }
       : peerState.disconnectNotice && peerState.role === 'host'
         ? { text: `親機（子機${peerState.peerCount}台・切断あり）`, cls: 'tmsg-label tmsg-label-error' }
@@ -3955,11 +4006,14 @@ export default function App() {
             ? { text: storageWarning, cls: 'tmsg-label tmsg-label-error' }
             : { text: 'ローカル保存', cls: 'tmsg-label' };
   // 下部帯「メニュー」「レジ」は、モード・イベント・ユーザー選択済みなら
-  // どの画面（ユーザー管理・入力画面等）からでも押せる。遷移待ち240msは
-  // 他の遷移系ボタンと同じ。入力途中なら離脱ガードが破棄確認を挟む。
-  // 未選択時は無効（凹み＋エラー音のみ）。
+  // どの画面（ユーザー管理・入力画面・接続切断画面C07CD等）からでも押せる。
+  // 遷移待ち240msは他の遷移系ボタンと同じ。入力途中なら離脱ガードが
+  // 破棄確認を挟む。未選択時は無効（凹み＋エラー音のみ）。
+  // 切断告知は遷移で確認済みとして消す（サーバー方式の自動再接続は
+  // 続け、下部表示の赤ラベルで再接続中を示し続ける）。
   const goBottom = (target: TabId) => {
     requestLeave(() => {
+      clearDisconnectNotice();
       setCheckoutOpen(false);
       setConfirmOpen(false);
       setQtyTargetId(null);
@@ -4002,7 +4056,7 @@ export default function App() {
       </Button>
       <Box className="tmsg-area" role="status" aria-live="polite">
         <Box className={noticeIsError ? 'tmsg-row tmsg-row-error' : 'tmsg-row'}>
-          {peerState.disconnectNotice || notice || stateError}
+          {peerState.disconnectNotice || (peerState.serverOutage ? peerState.error : '') || notice || stateError}
         </Box>
         <Box className="tmsg-row">
           <span className={syncLabel.cls}>{syncLabel.text}</span>
@@ -5090,7 +5144,10 @@ export default function App() {
                   : '再接続するには「再接続」を押して、親機の接続コードを読み取ってください。'}
               </Typography>
             </ScreenBody>
-            <ScreenNote>※再接続する場合は「再接続」を押してください。</ScreenNote>
+            <ScreenNote>
+              ※再接続する場合は「再接続」を押してください。
+              {setupComplete && '下部の「メニュー」「レジ」でも戻れます。'}
+            </ScreenNote>
             <ScreenActions>
               <Button onClick={() => {
                 if (peerState.disconnectKind === 'server') {
