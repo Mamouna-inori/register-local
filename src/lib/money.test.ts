@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { makeChange, settleAllocation } from './money';
-import { countsPieces, countsTotal, emptyCounts } from './types';
+import { DENOMINATIONS, countsPieces, countsTotal, emptyCounts, normalizeCounts } from './types';
 
 describe('makeChange', () => {
   it('0円は空', () => {
@@ -35,6 +35,25 @@ describe('makeChange', () => {
     const change = makeChange(1000, avail);
     expect(change!['1000']).toBe(1);
     expect(countsPieces(change)).toBe(1);
+  });
+
+  it('2000円札を使う（枚数最小）', () => {
+    // 4000円: 2000x2（2枚） vs 1000x4（4枚）
+    const change = makeChange(4000, { '2000': 2, '1000': 4, '500': 4 });
+    expect(change!['2000']).toBe(2);
+    expect(countsPieces(change)).toBe(2);
+    // 3000円: 2000+1000
+    const change2 = makeChange(3000, { '2000': 1, '1000': 3 });
+    expect(change2!['2000']).toBe(1);
+    expect(change2!['1000']).toBe(1);
+    // 2000円札しかなければ4000円は作れるが3000円は作れない
+    expect(makeChange(4000, { '2000': 2 })).not.toBeNull();
+    expect(makeChange(3000, { '2000': 2 })).toBeNull();
+    // 5000円札と2000円札の組み合わせ（7000円 = 5000+2000）
+    const change3 = makeChange(7000, { '5000': 1, '2000': 1, '1000': 2 });
+    expect(change3!['5000']).toBe(1);
+    expect(change3!['2000']).toBe(1);
+    expect(countsPieces(change3)).toBe(2);
   });
 
   it('作れない場合は null', () => {
@@ -93,6 +112,23 @@ describe('settleAllocation', () => {
     const result = settleAllocation({ A: 1000, B: 0 }, { '1000': 1 });
     expect(result.exact).toBe(true);
     expect(result.allocatedAmount.B).toBe(0);
+  });
+
+  it('2000円札を含む精算配分', () => {
+    const drawer = { '2000': 2, '1000': 1, '500': 2 };
+    const result = settleAllocation({ A: 4000, B: 2000 }, drawer);
+    expect(result.exact).toBe(true);
+    expect(result.allocatedAmount).toEqual({ A: 4000, B: 2000 });
+    expect((result.allocation.A['2000'] || 0) + (result.allocation.B['2000'] || 0)).toBe(2);
+  });
+
+  it('2000キーの無い既存データは0枚として扱う', () => {
+    expect(DENOMINATIONS).toContain(2000);
+    expect(DENOMINATIONS).toHaveLength(10);
+    const c = normalizeCounts({ '1000': 3 });
+    expect(c['2000']).toBe(0);
+    expect(countsTotal(c)).toBe(3000);
+    expect(emptyCounts()['2000']).toBe(0);
   });
 
   it('レジが空で目標も0なら exact', () => {

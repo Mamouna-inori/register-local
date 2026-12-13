@@ -583,6 +583,8 @@ export function AmountKeypad(
     label: string; value: number; disabled?: boolean;
     /** 値欄の単位（省略時は円。在庫数などは「点」） */
     unit?: string;
+    /** 値欄の表示形式（省略時は3桁区切り。日付など） */
+    formatValue?: (value: number) => string;
     onChange: (value: number) => void;
   },
 ) {
@@ -607,7 +609,7 @@ export function AmountKeypad(
       <div className="tkeypad-head">
         <span className="tkeypad-label">{props.label}</span>
         <span className="tkeypad-value" aria-label={`${props.label} ${props.value}${props.unit ?? '円'}`}>
-          {props.value.toLocaleString()}{props.unit ?? '円'}
+          {props.formatValue ? props.formatValue(props.value) : props.value.toLocaleString()}{props.unit ?? '円'}
         </span>
       </div>
       <div className="tkeypad-keys">
@@ -722,6 +724,8 @@ export function SettingRow(
   props: {
     label: string; value: React.ReactNode; disabled?: boolean;
     extra?: React.ReactNode; ariaLabel?: string;
+    /** 値をテキスト省略表示にせずそのまま置く（トグル群など） */
+    rawValue?: boolean;
     /** exe splitPanel（点線区切り）をこの行の上に入れる */
     separator?: boolean;
     onOpen: () => void;
@@ -743,7 +747,9 @@ export function SettingRow(
       </div>
       <div className="tsetting-value">
         <div className="tsetting-value-inner">
-          <span className="tsetting-value-text">{props.value}</span>
+          {props.rawValue
+            ? props.value
+            : <span className="tsetting-value-text">{props.value}</span>}
           {props.extra}
         </div>
       </div>
@@ -864,6 +870,8 @@ export function Select(
     note?: string;
     /** 指定時は閉状態を案内設定風の設定行（ラベルボタン＋値欄）で表示 */
     settingLabel?: string;
+    /** 設定行表示時に点線区切り（exe splitPanel）を上に入れる */
+    separator?: boolean;
   },
 ) {
   const [open, setOpen] = useState(false);
@@ -1014,6 +1022,7 @@ export function Select(
         label={props.settingLabel}
         value={closedLabel}
         disabled={props.disabled}
+        separator={props.separator}
         onOpen={openSelect}
       />
     );
@@ -1041,6 +1050,12 @@ export function PriceField(
     label: string; value: number; code?: string;
     /** テンキー画面のタイトル（省略時はlabel） */
     title?: string;
+    /** 無効時はテンキーを開かない（凹み＋音のみ） */
+    disabled?: boolean;
+    /** 値欄の表示（省略時は「○○円」。無料配布時など） */
+    displayValue?: string;
+    /** 値セル内の副セル（無料配布トグルなど） */
+    extra?: React.ReactNode;
     onChange: (value: number) => void;
   },
 ) {
@@ -1125,13 +1140,158 @@ export function PriceField(
   return (
     <SettingRow
       label={props.label}
-      value={`${props.value.toLocaleString()}円`}
-      ariaLabel={`${props.label} ${props.value.toLocaleString()}円。押してテンキーで変更`}
+      value={props.displayValue ?? `${props.value.toLocaleString()}円`}
+      disabled={props.disabled}
+      extra={props.extra}
+      ariaLabel={props.disabled
+        ? `${props.label} ${props.displayValue ?? `${props.value.toLocaleString()}円`}`
+        : `${props.label} ${props.value.toLocaleString()}円。押してテンキーで変更`}
       onOpen={() => {
         setPending(props.value);
         setOpen(true);
       }}
     />
+  );
+}
+
+/** 名称・メモ等のテキスト項目: 案内設定風の設定行（ラベルボタン＋値欄）から
+ * 全画面の入力画面へ遷移する。設定で反映、戻るで変更なし。
+ * validate はエラーメッセージ（空文字=可）を返し、エラー時は設定無効。 */
+export function TextSettingField(
+  props: {
+    label: string; value: string; code?: string;
+    /** 入力画面のタイトル（省略時は「<label>設定」） */
+    title?: string;
+    /** 入力欄のラベル（省略時はlabel） */
+    fieldLabel?: string;
+    /** 値が空のときの値欄表示 */
+    emptyText?: string;
+    /** 空文字での設定を許す（メモ等） */
+    allowEmpty?: boolean;
+    separator?: boolean;
+    extra?: React.ReactNode;
+    note?: string;
+    validate?: (value: string) => string;
+    onChange: (value: string) => void;
+  },
+) {
+  const [open, setOpen] = useState(false);
+  const [pending, setPending] = useState(props.value);
+  const error = props.validate ? props.validate(pending) : '';
+  const setDisabled =
+    error !== '' || (!props.allowEmpty && pending.trim() === '');
+  return (
+    <>
+      <SettingRow
+        label={props.label}
+        value={props.value.trim() !== '' ? props.value : (props.emptyText ?? '（未入力）')}
+        separator={props.separator}
+        extra={props.extra}
+        onOpen={() => {
+          setPending(props.value);
+          setOpen(true);
+        }}
+      />
+      {open && (
+        <SettingScreen
+          code={props.code}
+          title={props.title ?? `${props.label}設定`}
+          setDisabled={setDisabled}
+          note={props.note}
+          onClose={() => setOpen(false)}
+          onSet={() => props.onChange(pending.trim())}
+        >
+          <TextField
+            label={props.fieldLabel ?? props.label}
+            value={pending}
+            autoFocus
+            error={error !== ''}
+            helperText={error || undefined}
+            onChange={(e) => setPending(e.target.value)}
+          />
+        </SettingScreen>
+      )}
+    </>
+  );
+}
+
+/** 日付項目: 設定行から全画面テンキーでYYYYMMDDの8桁入力
+ * （exe行先設定の数字入力の挙動）。実在する日付のみ設定可。 */
+export function DateSettingField(
+  props: {
+    label: string; value: string; code?: string;
+    separator?: boolean;
+    onChange: (value: string) => void;
+  },
+) {
+  const [open, setOpen] = useState(false);
+  const [pending, setPending] = useState('');
+  const parsed = (() => {
+    if (!/^\d{8}$/.test(pending)) return null;
+    const y = Number(pending.slice(0, 4));
+    const m = Number(pending.slice(4, 6));
+    const d = Number(pending.slice(6, 8));
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    if (
+      dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 ||
+      dt.getUTCDate() !== d
+    ) return null;
+    return { y, m, d };
+  })();
+  const formatDigits = (v: number) => {
+    const digits = v === 0 ? '' : String(v);
+    if (digits.length <= 4) return digits;
+    if (digits.length <= 6) return `${digits.slice(0, 4)}/${digits.slice(4)}`;
+    return `${digits.slice(0, 4)}/${digits.slice(4, 6)}/${digits.slice(6)}`;
+  };
+  return (
+    <>
+      <SettingRow
+        label={props.label}
+        value={props.value ? props.value.replace(/-/g, '/') : '（未入力）'}
+        separator={props.separator}
+        onOpen={() => {
+          setPending(props.value.replace(/-/g, ''));
+          setOpen(true);
+        }}
+      />
+      {open && (
+        <SettingScreen
+          code={props.code}
+          title={`${props.label}設定`}
+          bodyClassName="tprice-keypad-body"
+          setDisabled={parsed === null}
+          note={
+            parsed
+              ? `${parsed.y}年${parsed.m}月${parsed.d}日に設定します`
+              : 'YYYYMMDDの8桁で入力してください（例: 20261231）'
+          }
+          onClose={() => setOpen(false)}
+          onSet={() => {
+            if (parsed) {
+              props.onChange(
+                `${pending.slice(0, 4)}-${pending.slice(4, 6)}-${pending.slice(6, 8)}`,
+              );
+            }
+          }}
+          onKeyDown={(e) => {
+            if (/^[0-9]$/.test(e.key)) {
+              setPending((v) => (v.length < 8 ? v + e.key : v));
+            } else if (e.key === 'Backspace') {
+              setPending((v) => v.slice(0, -1));
+            }
+          }}
+        >
+          <AmountKeypad
+            label={`${props.label}（YYYYMMDD）`}
+            unit=""
+            value={Number(pending || 0)}
+            formatValue={formatDigits}
+            onChange={(v) => setPending(v === 0 ? '' : String(v).slice(0, 8))}
+          />
+        </SettingScreen>
+      )}
+    </>
   );
 }
 

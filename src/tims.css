@@ -277,7 +277,7 @@ table.ttable{
 .ttable th.col-count-ctrl{width:152px} /* − 枚数 ＋ 操作列 */
 /* お釣り表示画面の金種表は大きく */
 table.tchange-table{font-size:20px;font-family:var(--font-dot)}
-.tchange-table th,.tchange-table td{height:34px;padding:2px 8px}
+.tchange-table th,.tchange-table td{height:32px;padding:1px 8px}
 .tchange-table th.col-denom{width:116px}
 .tchange-table th.col-count{width:88px}
 .tchange-table th.col-amount{width:132px}
@@ -379,12 +379,13 @@ table.tchange-table{font-size:20px;font-family:var(--font-dot)}
   flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:8px;
 }
 .tscreen-body-inner{width:100%}
-.tcounts-table td{height:36px;padding:1px 6px}
+/* 金種10種（2000円札含む）で1行増えるため行高を詰める */
+.tcounts-table td{height:32px;padding:0 6px}
 .tcounts-table tr.tover td{color:var(--red)}
 .tcount-ctrl{display:inline-flex;align-items:center;gap:4px}
-.tcount-ctrl .ticon-btn{width:38px;min-width:38px;height:38px;min-height:38px;padding:0}
+.tcount-ctrl .ticon-btn{width:36px;min-width:36px;height:32px;min-height:32px;padding:0}
 .tcount-ctrl .tfield{width:56px}
-.tcount-ctrl .tfield-input{min-height:38px;height:38px;padding:2px 4px;text-align:center}
+.tcount-ctrl .tfield-input{min-height:32px;height:32px;padding:2px 4px;text-align:center}
 .tcount-ctrl .tfield-input:focus{padding:1px 3px}
 @media (min-width:900px){
   .tscreen-body{padding:12px 16px}
@@ -527,11 +528,11 @@ table.tchange-table{font-size:20px;font-family:var(--font-dot)}
 .tcheckout-layout{display:flex;flex-direction:column;gap:8px}
 .tcheckout-detail{display:flex;flex-direction:column;gap:8px;min-width:0}
 .tcheckout-received{min-width:0}
-.tcheckout-received .tcounts-table td,.tcheckout-manual .tcounts-table td{height:32px;padding:0 6px}
+.tcheckout-received .tcounts-table td,.tcheckout-manual .tcounts-table td{height:30px;padding:0 6px}
 .tcheckout-received .tcount-ctrl .ticon-btn,.tcheckout-manual .tcount-ctrl .ticon-btn{
-  width:32px;min-width:32px;height:32px;min-height:32px}
+  width:32px;min-width:32px;height:30px;min-height:30px}
 .tcheckout-received .tcount-ctrl .tfield-input,.tcheckout-manual .tcount-ctrl .tfield-input{
-  min-height:32px;height:32px}
+  min-height:30px;height:30px}
 @media (min-width:900px){
   .tcheckout-layout{display:grid;grid-template-columns:minmax(340px,5fr) minmax(420px,7fr);
     gap:12px 16px;align-items:start}
@@ -645,7 +646,8 @@ table.tsummary-compact th,table.tsummary-compact td{height:22px;padding:0 6px}
   width:44px;min-width:44px;min-height:46px;height:46px;padding:0;margin:2px;
 }
 /* 在庫無制限トグルは在庫数行の副セル内に統合（表の外に浮かせない） */
-.tsetting-stock-ctrl .tsetting-unlimited{
+.tsetting-stock-ctrl .tsetting-unlimited,
+.tsetting-stock-ctrl .tsetting-free{
   flex:1;min-width:0;min-height:46px;height:46px;margin:2px 2px 2px 0;
   padding:2px 8px;gap:8px;font-size:15px;white-space:nowrap;
 }
@@ -653,6 +655,17 @@ table.tsummary-compact th,table.tsummary-compact td{height:22px;padding:0 6px}
 .tsetting-note{
   border-top:1px dotted var(--line);padding:4px 10px;
   color:var(--cyan);font-size:15px;line-height:1.35;
+}
+/* 所属モード等のトグル群を値セル内に収める */
+.tsetting-modes{
+  display:flex;flex-wrap:wrap;gap:4px;padding:4px;min-width:0;
+}
+.tsetting-modes .ttoggle-btn{min-height:42px;padding:2px 10px;white-space:nowrap}
+/* 表の直下（wrap内）の警告・注記は表と一体に見せる */
+.tsetting-table-wrap>.talert{border-top:1px solid var(--line);border-radius:0}
+.tsetting-note-error{color:var(--red)}
+@media (min-width:900px){
+  .tform-stack>.tsetting-table-wrap-wide{grid-column:1/-1}
 }
 .tsetting-screen-body{
   flex:1;min-height:0;display:flex;flex-direction:column;gap:10px;
@@ -663,7 +676,8 @@ table.tsummary-compact th,table.tsummary-compact td{height:22px;padding:0 6px}
   .tsetting-btncell{width:100px}
   .tsetting-label{font-size:16px}
   .tsetting-stock-ctrl .ticon-btn{width:40px;min-width:40px}
-  .tsetting-stock-ctrl .tsetting-unlimited{font-size:14px;padding:2px 4px;gap:4px}
+  .tsetting-stock-ctrl .tsetting-unlimited,
+.tsetting-stock-ctrl .tsetting-free{font-size:14px;padding:2px 4px;gap:4px}
 }
 /* ---- 下部帯の状態ラベル（10-300形: 灰色表示行の中の緑地「オンライン」） ---- */
 .tmsg-label{

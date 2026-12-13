@@ -4,7 +4,8 @@ import {
   CardContent, CircularProgress, Divider, EditIcon, FormControl,
   Grid, IconButton, InputLabel, List, ListItem, ListItemText, ToggleButton,
   DownloadIcon, MenuItem, Paper, PersonAddIcon, RemoveIcon,
-  PageNav, ScanTransition, ScreenNote, Select, SettingRow, SettingScreen,
+  DateSettingField, PageNav, ScanTransition, ScreenNote, Select, SettingRow, SettingScreen,
+  TextSettingField,
   Stack, TextField,
   installPressHold, isSelectScreenOpen, triggerScanTransition, usePager,
   Tooltip, Typography, VolumeOffIcon, VolumeUpIcon,
@@ -498,15 +499,27 @@ function UserSelect(props: {
   label: string;
   disabled?: boolean;
   code?: string;
+  /** 指定時は案内設定風の設定行で表示（ラベルボタン文言。ボタン幅に収まる短い文言） */
+  settingLabel?: string;
+  separator?: boolean;
 }) {
+  const select = (
+    <Select
+      code={props.code} label={props.label} title="ユーザー選択"
+      settingLabel={props.settingLabel} separator={props.separator}
+      disabled={props.disabled}
+      value={props.value} onChange={(e) => props.onChange(e.target.value)}
+    >
+      {(props.users.includes(props.value) ? props.users : [...props.users, props.value]).map((u) => (
+        <MenuItem key={u} value={u}>{u}</MenuItem>
+      ))}
+    </Select>
+  );
+  if (props.settingLabel) return select;
   return (
     <FormControl fullWidth disabled={props.disabled}>
       <InputLabel>{props.label}</InputLabel>
-      <Select code={props.code} label={props.label} title="ユーザー選択" value={props.value} onChange={(e) => props.onChange(e.target.value)}>
-        {(props.users.includes(props.value) ? props.users : [...props.users, props.value]).map((u) => (
-          <MenuItem key={u} value={u}>{u}</MenuItem>
-        ))}
-      </Select>
+      {select}
     </FormControl>
   );
 }
@@ -580,21 +593,27 @@ function ModeAddScreen(props: {
   return (
     <FullScreen code="S00AB" title="モード追加" onClose={props.onClose}>
       <ScreenBody>
-        <Stack spacing={1} className="tform-stack">
-          <TextField
-            label="モード名"
-            value={name}
-            onChange={(e) => { setName(e.target.value); setError(''); }}
-            error={error !== '' || (name.trim() !== '' && !valid)}
-            helperText={error || (name.trim() !== '' && !valid ? '既に登録されています' : undefined)}
-            autoFocus
-            onKeyDown={(e) => { if (e.key === 'Enter' && valid) save(); }}
-          />
-        </Stack>
+        <div className="tsetting-table-wrap">
+          <div className="tsetting-table">
+            <TextSettingField
+              label="モード名" code="S00AB" title="モード名設定"
+              value={name}
+              validate={(v) =>
+                v.trim() !== '' && props.existingLabels.includes(v.trim())
+                  ? '既に登録されています'
+                  : ''
+              }
+              onChange={(v) => { setName(v); setError(''); }}
+            />
+          </div>
+          {error !== '' && (
+            <div className="tsetting-note tsetting-note-error">※{error}</div>
+          )}
+          <div className="tsetting-note">
+            ※追加したモードはユーザー0人から始まります。イベント・頒布物・台帳はモードごとに独立し、他モードとの受け渡しもできます。
+          </div>
+        </div>
       </ScreenBody>
-      <ScreenNote>
-        追加したモードはユーザー0人から始まります。イベント・頒布物・台帳はモードごとに独立し、他モードとの受け渡しもできます。
-      </ScreenNote>
       <ScreenActions>
         <Button onClick={props.onClose}>キャンセル</Button>
         <Button
@@ -645,48 +664,59 @@ function UserNameScreen(props: {
   return (
     <FullScreen code="C07AC" title={props.title} onClose={props.onClose}>
       <ScreenBody>
-        <Stack spacing={1} className="tform-stack">
-          <TextField
-            label="ユーザー名"
-            value={name}
-            onChange={(e) => { setName(e.target.value); setError(''); }}
-            error={error !== ''}
-            helperText={error || undefined}
-            autoFocus
-            onKeyDown={(e) => { if (e.key === 'Enter') void save(); }}
-          />
-          <Box>
-            <Typography variant="body2" color="text.secondary" sx={{ mb: 0.5 }}>
-              所属モード（複数選択可・最低1つ）
-            </Typography>
-            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-              {getModes().map((def) => { const m = def.id; return (
-                <ToggleButton
-                  key={m}
-                  checked={modes.includes(m)}
-                  label={modeShort(m)}
-                  onChange={(on) =>
-                    setModes((prev) =>
-                      on ? [...prev, m] : prev.filter((x) => x !== m),
-                    )
-                  }
-                />
-              ); })}
-            </Stack>
-            {modes.length === 0 && (
-              <Typography variant="body2" sx={{ color: TIMS.red, mt: 0.5 }}>
-                所属モードを1つ以上選択してください
-              </Typography>
-            )}
-          </Box>
-        </Stack>
+        <div className="tsetting-table-wrap">
+          <div className="tsetting-table">
+            <TextSettingField
+              label="ユーザー名"
+              code="C07AC"
+              title="ユーザー名設定"
+              value={name}
+              validate={(v) => {
+                const r = validateUserName(v, props.existingNames, props.excludeName);
+                return r.ok ? '' : r.error;
+              }}
+              onChange={(v) => { setName(v); setError(''); }}
+            />
+            <SettingRow
+              separator
+              label="所属モード"
+              ariaLabel="所属モード（右のボタンで複数選択可・最低1つ）"
+              rawValue
+              value={
+                <span className="tsetting-modes">
+                  {getModes().map((def) => { const m = def.id; return (
+                    <ToggleButton
+                      key={m}
+                      checked={modes.includes(m)}
+                      label={modeShort(m)}
+                      onChange={(on) =>
+                        setModes((prev) =>
+                          on ? [...prev, m] : prev.filter((x) => x !== m),
+                        )
+                      }
+                    />
+                  ); })}
+                </span>
+              }
+              onOpen={() => {}}
+            />
+          </div>
+          {modes.length === 0 && (
+            <div className="tsetting-note tsetting-note-error">
+              ※所属モードを1つ以上選択してください
+            </div>
+          )}
+          {error !== '' && (
+            <div className="tsetting-note tsetting-note-error">※{error}</div>
+          )}
+          {props.excludeName && (
+            <div className="tsetting-note">
+              ※名前を変更すると、過去の頒布物・台帳内の「{props.excludeName}」の記録も新しい名前に書き換わります。
+              所属から外したモードでも、過去の記録と集計は残ります。
+            </div>
+          )}
+        </div>
       </ScreenBody>
-      {props.excludeName && (
-        <ScreenNote>
-          名前を変更すると、過去の頒布物・台帳内の「{props.excludeName}」の記録も新しい名前に書き換わります。
-          所属から外したモードでも、過去の記録と集計は残ります。
-        </ScreenNote>
-      )}
       <ScreenActions>
         <Button onClick={props.onClose} disabled={saving}>キャンセル</Button>
         <Button variant="contained" className={valid && !saving ? 'tbtn-set-blink' : undefined} onClick={() => void save()} disabled={!valid || saving}>
@@ -1092,9 +1122,20 @@ function ReserveScreen(props: {
     <FullScreen code="C07AF" title="予備金追加" onClose={props.onClose}>
       <ScreenBody>
         <Stack spacing={1} className="tform-stack">
-          <UserSelect users={props.users} value={target} onChange={setTarget} label="入れた人（対象ユーザー）" code="C07AF" />
+          <div className="tsetting-table-wrap">
+            <div className="tsetting-table">
+              <UserSelect
+                users={props.users} value={target} onChange={setTarget}
+                label="入れた人（対象ユーザー）" settingLabel="入れた人" code="C07AF"
+              />
+              <TextSettingField
+                label="メモ" code="C07AF" title="メモ設定" fieldLabel="メモ（任意）"
+                emptyText="（なし）" allowEmpty separator
+                value={note} onChange={setNote}
+              />
+            </div>
+          </div>
           <CountsEditor label="入れる金種" value={counts} onChange={setCounts} />
-          <TextField label="メモ（任意）" value={note} onChange={(e) => setNote(e.target.value)} />
         </Stack>
       </ScreenBody>
       <ScreenActions>
@@ -1171,32 +1212,41 @@ function WithdrawScreen(props: {
           {step === 1 ? (
             <>
 
-          <UserSelect
-            users={props.users}
-            value={target}
-            onChange={setTarget}
-            label={props.settlement ? '配分を渡す人（対象ユーザー）' : '出金する人（対象ユーザー）'}
-            disabled={!!props.settlement}
-            code="C07BA"
-          />
-          {props.settlement && amount !== allocation && (
-            <Alert severity="warning">
-              配分残高 {yen(allocation)} に対して {yen(amount)} を渡します。
-              差額 {yen(Math.abs(amount - allocation))} は
-              {amount < allocation
-                ? '未払いの配分残高として残ります（後で追加で渡せます）。'
-                : '渡し過ぎとして配分残高に残ります（後渡しで調整してください）。'}
-            </Alert>
-          )}
+          <div className="tsetting-table-wrap tsetting-table-wrap-wide">
+            <div className="tsetting-table">
+              <UserSelect
+                users={props.users}
+                value={target}
+                onChange={setTarget}
+                label={props.settlement ? '配分を渡す人（対象ユーザー）' : '出金する人（対象ユーザー）'}
+                settingLabel={props.settlement ? '渡す相手' : '出金する人'}
+                disabled={!!props.settlement}
+                code="C07BA"
+              />
+              <TextSettingField
+                label="メモ" code="C07BA" title="メモ設定" fieldLabel="メモ（任意）"
+                emptyText="（なし）" allowEmpty separator
+                value={note} onChange={setNote}
+              />
+            </div>
+            {props.settlement && amount !== allocation && (
+              <Alert severity="warning">
+                配分残高 {yen(allocation)} に対して {yen(amount)} を渡します。
+                差額 {yen(Math.abs(amount - allocation))} は
+                {amount < allocation
+                  ? '未払いの配分残高として残ります（後で追加で渡せます）。'
+                  : '渡し過ぎとして配分残高に残ります（後渡しで調整してください）。'}
+              </Alert>
+            )}
+            {!props.settlement && amount > withdrawable && (
+              <Alert severity="error">出金可能額を超えています</Alert>
+            )}
+          </div>
           <AmountKeypad
             label={props.settlement ? '渡す額' : '出金額'}
             value={amount}
             onChange={setAmount}
           />
-          {!props.settlement && amount > withdrawable && (
-            <Alert severity="error">出金可能額を超えています</Alert>
-          )}
-          <TextField label="メモ（任意）" value={note} onChange={(e) => setNote(e.target.value)} />
             </>
           ) : (
             <>
@@ -1311,21 +1361,33 @@ function AdjustScreen(props: {
           {step === 1 ? (
             <>
 
-          <FormControl fullWidth size="small">
-            <InputLabel>種別</InputLabel>
-            <Select code="C07BB" label="種別" value={kind} onChange={(e) => { const k = e.target.value as typeof kind; setKind(k); applyAmount(amount, k); }}>
-              <MenuItem value="expense">経費支出（レジから出す・負担者の配分が減る）</MenuItem>
-              <MenuItem value="shortage">現金不足（実物が台帳より少ない・負担者の配分が減る）</MenuItem>
-              <MenuItem value="surplus">現金余剰（実物が台帳より多い・対象者の配分が増える）</MenuItem>
-            </Select>
-          </FormControl>
-          <UserSelect users={props.users} value={target} onChange={setTarget} label="負担者／対象ユーザー" code="C07BB" />
+          <div className="tsetting-table-wrap tsetting-table-wrap-wide">
+            <div className="tsetting-table">
+              <Select
+                code="C07BB" label="種別" title="種別選択" settingLabel="種別"
+                value={kind}
+                onChange={(e) => { const k = e.target.value as typeof kind; setKind(k); applyAmount(amount, k); }}
+              >
+                <MenuItem value="expense">経費支出（レジから出す・負担者の配分が減る）</MenuItem>
+                <MenuItem value="shortage">現金不足（実物が台帳より少ない・負担者の配分が減る）</MenuItem>
+                <MenuItem value="surplus">現金余剰（実物が台帳より多い・対象者の配分が増える）</MenuItem>
+              </Select>
+              <UserSelect
+                users={props.users} value={target} onChange={setTarget}
+                label="負担者／対象ユーザー" settingLabel="負担者" separator code="C07BB"
+              />
+              <TextSettingField
+                label="メモ" code="C07BB" title="メモ設定" fieldLabel="メモ（任意）"
+                emptyText="（なし）" allowEmpty separator
+                value={note} onChange={setNote}
+              />
+            </div>
+          </div>
           <AmountKeypad
             label="調整額"
             value={amount}
             onChange={setAmount}
           />
-          <TextField label="メモ（任意）" value={note} onChange={(e) => setNote(e.target.value)} />
             </>
           ) : (
             <>
@@ -1465,9 +1527,10 @@ function TransferScreen(props: {
           {step === 1 ? (
             <>
 
-          <FormControl fullWidth size="small">
-            <InputLabel>相手モード</InputLabel>
-            <Select
+          <div className="tsetting-table-wrap tsetting-table-wrap-wide">
+            <div className="tsetting-table">
+              <Select
+                settingLabel="相手モード" title="相手モード選択"
               code="C07BF"
               label="相手モード"
               value={toMode}
@@ -1482,17 +1545,15 @@ function TransferScreen(props: {
               {props.counterparts.map((c) => (
                 <MenuItem key={c.mode} value={c.mode}>{modeLabel(c.mode)}</MenuItem>
               ))}
-            </Select>
-          </FormControl>
+              </Select>
           {counterpartEvents.length === 0 ? (
             <Alert severity="error">
               {modeLabel(toMode)}にイベントがまだありません。先にそのモードで
               イベントを作成してください（受け入れ先が無いため記録できません）。
             </Alert>
           ) : (
-            <FormControl fullWidth size="small">
-              <InputLabel>受け入れ先イベント（{modeLabel(toMode)}）</InputLabel>
               <Select
+                settingLabel="受け入れ先" separator title="受け入れ先選択"
                 code="C07BF"
                 label={`受け入れ先イベント（${modeLabel(toMode)}）`}
                 value={toEventId}
@@ -1502,13 +1563,13 @@ function TransferScreen(props: {
                   <MenuItem key={ev.id} value={ev.id}>{ev.name}（{ev.date}）</MenuItem>
                 ))}
               </Select>
-            </FormControl>
           )}
           <UserSelect
             users={props.users}
             value={target}
             onChange={setTarget}
             label="配分を受け取る人（対象ユーザー）"
+            settingLabel="受け取る人" separator
             disabled={!!props.settlement}
             code="C07BF"
           />
@@ -1529,7 +1590,13 @@ function TransferScreen(props: {
           {!props.settlement && amount > withdrawable && (
             <Alert severity="error">出金可能額を超えています</Alert>
           )}
-          <TextField label="メモ（任意）" value={note} onChange={(e) => setNote(e.target.value)} />
+              <TextSettingField
+                label="メモ" code="C07BF" title="メモ設定" fieldLabel="メモ（任意）"
+                emptyText="（なし）" allowEmpty separator
+                value={note} onChange={setNote}
+              />
+            </div>
+          </div>
             </>
           ) : (
             <>
@@ -1609,6 +1676,12 @@ function ItemScreen(props: {
   const [name, setName] = useState(props.initial?.name ?? '');
   const [price, setPrice] = useState(props.initial?.price ?? (isSet ? 0 : 1000));
   const [priceTouched, setPriceTouched] = useState(props.initial !== null);
+  // 無料配布トグル: ONで価格0円（保存はprice=0のまま）。
+  // 既存品が0円ならON表示。ON前の価格と自動追随状態を保持しOFFで復元する
+  const [free, setFree] = useState(props.initial != null && props.initial.price === 0);
+  const [priceBeforeFree, setPriceBeforeFree] = useState<
+    { price: number; touched: boolean } | null
+  >(null);
   const [unlimited, setUnlimited] = useState(props.initial != null && props.initial.stock == null);
   const [stock, setStock] = useState(props.initial?.stock ?? 10);
   const [recipients, setRecipients] = useState<string[]>(
@@ -1684,10 +1757,41 @@ function ItemScreen(props: {
             title={isSet ? 'セット価格設定' : '価格設定'}
             code="C07AB"
             value={price}
+            disabled={free}
+            displayValue={free ? '無料配布' : undefined}
             onChange={(v) => {
               setPriceTouched(true);
               setPrice(v);
+              // テンキーで0円にしたら無料配布ONと整合させる
+              setFree(v === 0);
+              setPriceBeforeFree(null);
             }}
+            extra={
+              <span className="tsetting-stock-ctrl">
+                <ToggleButton
+                  className="tsetting-free"
+                  checked={free} label="無料配布"
+                  onChange={(on) => {
+                    if (on) {
+                      setPriceBeforeFree({ price, touched: priceTouched });
+                      setPrice(0);
+                      // 無料配布中は構成品合計へ追随させない
+                      setPriceTouched(true);
+                      setFree(true);
+                    } else {
+                      setFree(false);
+                      if (priceBeforeFree) {
+                        setPriceTouched(priceBeforeFree.touched);
+                        // 自動追随だった場合は現在の構成品合計へ戻す
+                        setPrice(priceBeforeFree.touched ? priceBeforeFree.price : componentTotal);
+                        setPriceBeforeFree(null);
+                      }
+                      // 元々0円（既存品・テンキー0円設定）は0円のまま
+                    }
+                  }}
+                />
+              </span>
+            }
           />
           {isSet ? (
             <>
@@ -1932,38 +2036,47 @@ function EventScreen(props: {
   return (
     <FullScreen code="C07AE" title="イベントを作成" onClose={props.onClose}>
       <ScreenBody>
-        <Stack spacing={1} className="tform-stack">
-          <TextField label="イベント名（例: C109）" value={name} onChange={(e) => setName(e.target.value)} />
-          <TextField label="日付" type="date" value={date} onChange={(e) => setDate(e.target.value)} InputLabelProps={{ shrink: true }} />
-          {props.sharedCatalog ? null : (
-          <FormControl fullWidth size="small">
-            <InputLabel>頒布物をコピーする元イベント（任意）</InputLabel>
-            <Select
-              code="C07AE"
-              label="頒布物をコピーする元イベント（任意）"
-              value={copyFrom}
-              onChange={(e) => setCopyFrom(e.target.value)}
-            >
-              <MenuItem value="">コピーしない</MenuItem>
-              {props.events.map((ev) => (
-                <MenuItem key={ev.id} value={ev.id}>{ev.name}（{ev.date}）</MenuItem>
-              ))}
-            </Select>
-          </FormControl>
-          )}
-        </Stack>
+        <div className="tsetting-table-wrap">
+          <div className="tsetting-table">
+            <TextSettingField
+              label="イベント名" code="C07AE" title="イベント名設定"
+              fieldLabel="イベント名（例: C109）"
+              value={name} onChange={setName}
+            />
+            <DateSettingField
+              label="日付" code="C07AE" separator
+              value={date} onChange={setDate}
+            />
+            {!props.sharedCatalog && (
+              <Select
+                code="C07AE"
+                label="頒布物をコピーする元イベント（任意）"
+                title="コピー元選択"
+                settingLabel="コピー元"
+                separator
+                value={copyFrom}
+                onChange={(e) => setCopyFrom(e.target.value)}
+              >
+                <MenuItem value="">コピーしない</MenuItem>
+                {props.events.map((ev) => (
+                  <MenuItem key={ev.id} value={ev.id}>{ev.name}（{ev.date}）</MenuItem>
+                ))}
+              </Select>
+            )}
+          </div>
+          {props.sharedCatalog ? (
+            <div className="tsetting-note">
+              ※頒布物一覧は統括部と関西支部で共通（共有カタログ）のため、
+              イベント作成時のコピーは不要です。在庫の残数はこのイベントの
+              売上から別々に計算されます。
+            </div>
+          ) : copyFrom ? (
+            <div className="tsetting-note">
+              ※{copyLoading ? '頒布物を読み込み中…' : `${copyCount}件の頒布物をコピーします（在庫数は登録値のまま）。`}
+            </div>
+          ) : null}
+        </div>
       </ScreenBody>
-      {props.sharedCatalog ? (
-        <ScreenNote>
-          頒布物一覧は統括部と関西支部で共通（共有カタログ）のため、
-          イベント作成時のコピーは不要です。在庫の残数はこのイベントの
-          売上から別々に計算されます。
-        </ScreenNote>
-      ) : copyFrom ? (
-        <ScreenNote>
-          {copyLoading ? '頒布物を読み込み中…' : `${copyCount}件の頒布物をコピーします（在庫数は登録値のまま）。`}
-        </ScreenNote>
-      ) : null}
       <ScreenActions>
         <Button onClick={props.onClose}>キャンセル</Button>
         <Button
