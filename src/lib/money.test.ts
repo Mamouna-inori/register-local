@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { makeChange, settleAllocation } from './money';
+import { makeChange, makePartialChange, settleAllocation } from './money';
 import { DENOMINATIONS, countsPieces, countsTotal, emptyCounts, normalizeCounts } from './types';
 
 describe('makeChange', () => {
@@ -54,6 +54,19 @@ describe('makeChange', () => {
     expect(change3!['5000']).toBe(1);
     expect(change3!['2000']).toBe(1);
     expect(countsPieces(change3)).toBe(2);
+  });
+
+  it('ちょうど作れない場合は作れる最大額の提案を返す', () => {
+    // 3000円のお釣り・2000円札1枚だけ → 2000円分（不足1000円）
+    const partial = makePartialChange(3000, { '2000': 1 });
+    expect(countsTotal(partial)).toBe(2000);
+    expect(partial['2000']).toBe(1);
+    // 600円・500円玉1枚と50円玉1枚 → 550円分
+    expect(countsTotal(makePartialChange(600, { '500': 1, '50': 1 }))).toBe(550);
+    // 作れる場合は通常のお釣りと同じ
+    expect(countsTotal(makePartialChange(2700, { '1000': 5, '500': 5, '100': 10 }))).toBe(2700);
+    // 何もなければ空
+    expect(makePartialChange(1000, emptyCounts())).toEqual(emptyCounts());
   });
 
   it('作れない場合は null', () => {

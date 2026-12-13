@@ -77,6 +77,78 @@ export function makeChange(amount: number, available: Counts): Counts | null {
   return result;
 }
 
+/**
+ * お釣りをちょうど作れない場合に、作れる範囲で最大額の組み合わせを返す。
+ * 目的関数は makeChange と同じ（到達額最大 → 枚数最小 → 小額温存）。
+ * 会計確定時はこの提案を記録し、不足分は調整として記録する。
+ * 実際に渡した金種の入力・修正はお釣り画面側で行う。
+ */
+export function makePartialChange(amount: number, available: Counts): Counts {
+  if (amount <= 0 || !Number.isInteger(amount)) return emptyCounts();
+  const exact = makeChange(amount, available);
+  if (exact) return exact;
+  const avail = normalizeCounts(available);
+  if (amount > 500_000) {
+    const result = emptyCounts();
+    let rest = amount;
+    for (const d of DENOMINATIONS) {
+      const take = Math.min(Math.max(avail[String(d)] || 0, 0), Math.floor(rest / d));
+      result[String(d)] = take;
+      rest -= take * d;
+    }
+    return result;
+  }
+  interface Chunk { denom: number; count: number; value: number; penalty: number }
+  const chunks: Chunk[] = [];
+  DENOMINATIONS.forEach((d, idx) => {
+    let rest = Math.min(Math.max(avail[String(d)] || 0, 0), Math.floor(amount / d));
+    let k = 1;
+    const penaltyPer = DENOMINATIONS.length - 1 - idx;
+    while (rest > 0) {
+      const take = Math.min(k, rest);
+      chunks.push({ denom: d, count: take, value: take * d, penalty: take * penaltyPer });
+      rest -= take;
+      k *= 2;
+    }
+  });
+  const INF = Number.POSITIVE_INFINITY;
+  let dpPieces = new Float64Array(amount + 1).fill(INF);
+  let dpPenalty = new Float64Array(amount + 1).fill(INF);
+  dpPieces[0] = 0;
+  dpPenalty[0] = 0;
+  const decisions: Uint8Array[] = [];
+  for (const chunk of chunks) {
+    const nextPieces = dpPieces.slice();
+    const nextPenalty = dpPenalty.slice();
+    const decision = new Uint8Array(amount + 1);
+    for (let a = chunk.value; a <= amount; a++) {
+      const prev = a - chunk.value;
+      if (dpPieces[prev] === INF) continue;
+      const pieces = dpPieces[prev] + chunk.count;
+      const penalty = dpPenalty[prev] + chunk.penalty;
+      if (pieces < nextPieces[a] || (pieces === nextPieces[a] && penalty < nextPenalty[a])) {
+        nextPieces[a] = pieces;
+        nextPenalty[a] = penalty;
+        decision[a] = 1;
+      }
+    }
+    decisions.push(decision);
+    dpPieces = nextPieces;
+    dpPenalty = nextPenalty;
+  }
+  let best = amount;
+  while (best > 0 && dpPieces[best] === INF) best -= 1;
+  const result = emptyCounts();
+  let rest = best;
+  for (let i = chunks.length - 1; i >= 0; i--) {
+    if (decisions[i][rest] === 1) {
+      result[String(chunks[i].denom)] += chunks[i].count;
+      rest -= chunks[i].value;
+    }
+  }
+  return result;
+}
+
 function greedyChange(amount: number, avail: Counts): Counts | null {
   const result = emptyCounts();
   let rest = amount;
