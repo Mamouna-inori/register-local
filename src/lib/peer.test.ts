@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
-  ChunkReassembler, answerRejection, chunkMessage, decodeSignal, encodeSignal, stripSdp,
+  ChunkReassembler, answerRejection, chunkMessage, decodeSignal, diagnosePackedSignal,
+  encodeSignal, getLastSignalFallbackReason, stripSdp,
 } from './peer';
 
 // storeはlocalStorageを使うため、動的import前にスタブを用意する
@@ -191,6 +192,99 @@ describe('シグナリングコード符号化', () => {
     const code2 = await encodeSignal({ v: 1, kind: 'offer', sdp: noCandidates });
     expect(code2.startsWith('TIMS1.')).toBe(true);
     expect((await decodeSignal(code2)).sdp).toBe(noCandidates);
+  });
+  it('v2短縮コード: 実ブラウザSDPの揺れを吸収する', async () => {
+    const fp = '00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:' +
+      '00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF';
+    const cases: Record<string, { sdp: string; kind: 'offer' | 'answer'; contains: string[] }> = {
+      // Chrome実形: 候補拡張に ufrag / network-cost が付く
+      'chrome拡張属性': {
+        kind: 'offer',
+        sdp: chromeSdp([
+          'a=candidate:2645675351 1 udp 2113937151 192.168.1.10 51234 typ host ' +
+            'generation 0 ufrag AbC1 network-id 1 network-cost 10',
+          'a=candidate:2645675351 1 udp 1677729535 203.0.113.5 51236 typ srflx ' +
+            'raddr 192.168.1.10 rport 51234 generation 0 ufrag AbC1 network-id 1',
+          'a=candidate:2645675352 1 tcp 1518280447 192.168.1.10 9 typ host ' +
+            'tcptype passive generation 0 ufrag AbC1 network-id 1',
+        ]),
+        contains: ['typ host', 'typ srflx', 'tcptype passive'],
+      },
+      // Firefox形: UDP大文字、foundation小さい数値、a=sendrecv付き
+      'firefox': {
+        kind: 'offer',
+        sdp: [
+          'v=0', 'o=mozilla...THIS_IS_SDPARTA-99.0 123456 0 IN IP4 0.0.0.0', 's=-', 't=0 0',
+          'a=fingerprint:sha-256 ' + fp,
+          'a=group:BUNDLE 0', 'a=ice-options:trickle', 'a=msid-semantic:WMS *',
+          'm=application 9 UDP/DTLS/SCTP webrtc-datachannel', 'c=IN IP4 0.0.0.0',
+          'a=sendrecv', 'a=ice-ufrag:abcd1234', 'a=ice-pwd:abcdefghijklmnopqrstuvwx',
+          'a=setup:actpass', 'a=mid:0', 'a=sctp-port:5000', 'a=max-message-size:262144',
+          'a=candidate:0 1 UDP 2122252543 192.168.1.20 54321 typ host',
+          'a=candidate:1 1 UDP 2122252542 2401:db8::2 54322 typ host',
+          '',
+        ].join('\r\n'),
+        contains: ['a=ice-ufrag:abcd1234', 'a=candidate:0 1 udp', '2401:db8::2'],
+      },
+      // 旧Safari形: m行fmtが数値ポート、a=sctpmap、sctp-port/max-message-size無し
+      '旧safari': {
+        kind: 'offer',
+        sdp: [
+          'v=0', 'o=- 123456 2 IN IP4 127.0.0.1', 's=-', 't=0 0',
+          'a=group:BUNDLE 0', 'a=msid-semantic: WMS',
+          'm=application 9 DTLS/SCTP 5000', 'c=IN IP4 0.0.0.0',
+          'a=ice-ufrag:AbC1', 'a=ice-pwd:abcdefghijklmnopqrstuv',
+          'a=fingerprint:sha-256 ' + fp, 'a=setup:actpass', 'a=mid:0',
+          'a=sctpmap:5000 webrtc-datachannel 1024',
+          'a=candidate:1 1 udp 2113937151 192.168.1.30 51234 typ host generation 0 network-id 1',
+          '',
+        ].join('\r\n'),
+        contains: ['a=sctp-port:5000', 'typ host'],
+      },
+      // fingerprint小文字hex＋setup欠落（answerはactiveで補う）
+      '小文字fp・setup無しanswer': {
+        kind: 'answer',
+        sdp: chromeSdp([hostV4]).replace(fp, fp.toLowerCase())
+          .replace('a=setup:actpass\r\n', ''),
+        contains: ['a=setup:active', 'a=fingerprint:sha-256 ' + fp],
+      },
+      // 未知transport/typ・port 0 の候補が混じっても他候補でv2発行
+      '未知候補混在': {
+        kind: 'offer',
+        sdp: chromeSdp([
+          'a=candidate:9 1 tls 100 203.0.113.9 443 typ relay generation 0',
+          'a=candidate:10 1 udp 100 192.168.1.10 0 typ host generation 0',
+          'a=candidate:11 1 udp 100 192.168.1.10 51234 typ unknown generation 0',
+          hostV4, srflx,
+        ]),
+        contains: ['typ host', 'typ srflx'],
+      },
+      // TCP候補にtcptypeが無ければpassiveで補う
+      'tcptype無しtcp': {
+        kind: 'offer',
+        sdp: chromeSdp([
+          'a=candidate:5 1 tcp 1518280447 192.168.1.10 9 typ host generation 0 network-id 1',
+        ]),
+        contains: ['tcptype passive'],
+      },
+    };
+    for (const [name, { sdp, kind, contains }] of Object.entries(cases)) {
+      const code = await encodeSignal({ v: 1, kind, sdp: stripSdp(sdp), edition: 'local' });
+      expect(code.startsWith('TIMS2.'), name).toBe(true);
+      expect(getLastSignalFallbackReason(), name).toBeNull();
+      const decoded = await decodeSignal(code);
+      for (const text of contains) expect(decoded.sdp, name).toContain(text);
+    }
+  });
+  it('v2フォールバック理由コードが判別できる', async () => {
+    const sha384 = chromeSdp([hostV4]).replace('sha-256', 'sha-384');
+    expect(diagnosePackedSignal(sha384)).toBe('fingerprint');
+    expect(diagnosePackedSignal(chromeSdp([]))).toBe('no-usable-candidates');
+    expect(diagnosePackedSignal('v=0\r\n')).toBe('no-application-mline');
+    expect(diagnosePackedSignal(chromeSdp([hostV4]))).toBeNull();
+    const code = await encodeSignal({ v: 1, kind: 'offer', sdp: sha384 });
+    expect(code.startsWith('TIMS1.')).toBe(true);
+    expect(getLastSignalFallbackReason()).toBe('fingerprint');
   });
   it('壊れたv2コードはエラー', async () => {
     const code = await encodeSignal({

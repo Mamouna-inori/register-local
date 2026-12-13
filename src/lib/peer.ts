@@ -151,8 +151,10 @@ export function stripSdp(sdp: string): string {
 // generation等の拡張属性は接続判定に使われないため落とす。host/srflx/
 // prflx/relay・UDP/TCP(tcptype付き)・IPv4/IPv6/mDNSホスト名
 // （<uuid>.local は16バイトに詰める）はすべて保持し、完全重複候補だけ
-// 除去する。抽出できないSDP（sha-256以外のfingerprint、複数m行、候補
-// なし、解釈できない候補等）は旧v1形式（stripSdp＋gzip）で発行する。
+// 除去する。解釈できない候補はその候補だけ落とし、必須項目
+// （ice-ufrag/pwd、sha-256 fingerprint、使用可能候補）が欠けるSDPだけ
+// 旧v1形式（stripSdp＋gzip）で発行する（理由はconsole.debug＋
+// getLastSignalFallbackReason()で判別可）。
 // 受信はv1/v2両対応（旧版が発行したコードも読める）。
 const CODE_PREFIX_V2 = 'TIMS2.';
 const SETUP_VALUES = ['actpass', 'active', 'passive', 'holdconn'] as const;
@@ -283,84 +285,152 @@ function formatCandidateAddress(c: PackedCandidate): string {
   return c.addrText;
 }
 
-/** SDPからv2に必要な項目を抽出する。抽出できない場合はnull（v1で発行） */
-export function extractPackedSignal(sdp: string): PackedSignal | null {
-  const lines = sdp.split(/\r\n|\n/).filter((line) => line.length > 0);
-  const mLines = lines.filter((line) => line.startsWith('m='));
-  if (mLines.length !== 1) return null;
-  const mParts = mLines[0].split(' ');
-  if (mParts[0] !== 'm=application' || !mParts[2]?.includes('DTLS/SCTP') ||
-      mParts[3] !== 'webrtc-datachannel') return null;
+/** v2抽出に失敗してv1発行になる理由（開発時判別用。UIには出さない） */
+export type SignalFallbackReason =
+  | 'no-application-mline' | 'ice-credentials' | 'fingerprint' | 'no-usable-candidates';
+let lastSignalFallbackReason: SignalFallbackReason | null = null;
+/** 直近のencodeSignalがv1フォールバックした理由（v2発行時はnull） */
+export function getLastSignalFallbackReason(): SignalFallbackReason | null {
+  return lastSignalFallbackReason;
+}
+
+function extractPackedSignalInternal(
+  sdp: string, kind: 'offer' | 'answer',
+): { packed: PackedSignal | null; reason: SignalFallbackReason | null } {
+  const fail = (reason: SignalFallbackReason) => ({ packed: null, reason });
+  const lines = sdp.split(/\r\n|\n/).map((l) => l.trim()).filter((l) => l.length > 0);
+  // applicationセクションを特定する（他m行があってもその区画だけ見る。
+  // 旧Safari形式 m=application 9 DTLS/SCTP 5000 も受け付ける）
+  const mIndex = lines.findIndex((l) => l.startsWith('m=application'));
+  if (mIndex < 0) return fail('no-application-mline');
+  const mParts = lines[mIndex].split(/\s+/);
+  if (!(mParts[2] ?? '').toUpperCase().includes('SCTP')) {
+    return fail('no-application-mline');
+  }
+  let sectionEnd = lines.length;
+  for (let i = mIndex + 1; i < lines.length; i += 1) {
+    if (lines[i].startsWith('m=')) { sectionEnd = i; break; }
+  }
+  const section = lines.slice(mIndex, sectionEnd);
+  const session = lines.slice(0, mIndex);
+  // 属性はapplication区画を優先し、セッション部（fingerprint等が
+  // そちらにある実装）もフォールバックで見る
   const attr = (name: string): string | null => {
-    const line = lines.find((l) => l.startsWith(`a=${name}:`));
-    return line ? line.slice(name.length + 3) : null;
+    for (const pool of [section, session]) {
+      const line = pool.find((l) => l.startsWith(`a=${name}:`));
+      if (line) return line.slice(name.length + 3).trim();
+    }
+    return null;
   };
-  const ufrag = attr('ice-ufrag');
+  let ufrag = attr('ice-ufrag');
   const pwd = attr('ice-pwd');
-  if (!ufrag || !pwd || !isAsciiToken(ufrag) || !isAsciiToken(pwd)) return null;
+  if (!ufrag) {
+    // 候補行の ufrag 拡張属性から拾える場合がある
+    for (const line of section) {
+      const m = /\bufrag\s+(\S+)/.exec(line);
+      if (line.startsWith('a=candidate:') && m) { ufrag = m[1]; break; }
+    }
+  }
+  if (!ufrag || !pwd || !isAsciiToken(ufrag) || !isAsciiToken(pwd)) {
+    return fail('ice-credentials');
+  }
   const fingerprintText = attr('fingerprint');
   const fpMatch = fingerprintText
-    ? /^sha-256 ((?:[0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2})$/.exec(fingerprintText.trim())
+    ? /^sha-256\s+([0-9A-Fa-f:]+)$/i.exec(fingerprintText)
     : null;
-  if (!fpMatch) return null;
-  const fingerprint = fpMatch[1].split(':').map((h) => parseInt(h, 16));
-  const setup = attr('setup');
-  if (!setup || !(SETUP_VALUES as readonly string[]).includes(setup)) return null;
-  const mid = attr('mid') ?? '0';
-  if (!isAsciiToken(mid)) return null;
-  const sctpPortText = attr('sctp-port');
-  const sctpPort = sctpPortText === null ? 5000 : Number(sctpPortText);
-  if (!Number.isInteger(sctpPort) || sctpPort < 1 || sctpPort > 65535) return null;
+  const fpHex = fpMatch ? fpMatch[1].replace(/:/g, '') : '';
+  if (fpHex.length !== 64) return fail('fingerprint');
+  const fingerprint: number[] = [];
+  for (let i = 0; i < 64; i += 2) fingerprint.push(parseInt(fpHex.slice(i, i + 2), 16));
+  // setupが無い/未知の値はkindから補う（offer=actpass、answer=active）
+  const setupText = (attr('setup') ?? '').toLowerCase();
+  const setup = (SETUP_VALUES as readonly string[]).includes(setupText)
+    ? setupText as PackedSignal['setup']
+    : (kind === 'answer' ? 'active' : 'actpass');
+  const midText = attr('mid') ?? '0';
+  const mid = isAsciiToken(midText) ? midText : '0';
+  // sctp-port: a=sctp-port / m行fmt数値（旧Safari）/ a=sctpmap の順で拾う
+  const portOf = (text: string | null): number | null => {
+    const n = text === null ? NaN : Number(text.split(/\s+/)[0]);
+    return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : null;
+  };
+  const sctpPort = portOf(attr('sctp-port'))
+    ?? portOf(mParts[3] ?? null)
+    ?? portOf(attr('sctpmap'))
+    ?? 5000;
   const maxText = attr('max-message-size');
-  const maxMessageSize = maxText === null ? 0 : Number(maxText);
-  if (!Number.isInteger(maxMessageSize) || maxMessageSize < 0) return null;
+  const maxNum = maxText === null ? 0 : Number(maxText);
+  const maxMessageSize = Number.isInteger(maxNum) && maxNum >= 0 && maxNum <= 0x7fffffff
+    ? maxNum : 0;
 
   const candidates: PackedCandidate[] = [];
   const seen = new Set<string>();
-  for (const line of lines) {
+  for (const line of section) {
     if (!line.startsWith('a=candidate:')) continue;
+    // 解釈できない候補はその候補だけ落とす（全体をv1に落とさない。
+    // 未知transport・未知typ・port 0等が1件混じっても他候補で接続できる）
     const tokens = line.slice('a=candidate:'.length).trim().split(/\s+/);
-    if (tokens.length < 8) return null;
-    const [foundation, componentText, protocolText, priorityText, address, portText] = tokens;
-    if (tokens[6] !== 'typ') return null;
+    if (tokens.length < 8 || tokens[6].toLowerCase() !== 'typ') continue;
+    const [foundation, componentText, protocolText, priorityText, rawAddress, portText] = tokens;
     const component = Number(componentText);
-    if (!Number.isInteger(component) || component < 1) return null;
-    if (component !== 1) continue; // rtcp用候補はDataChannelに不要
+    if (!Number.isInteger(component) || component !== 1) continue;
     const protocol = protocolText.toLowerCase();
-    if (protocol !== 'udp' && protocol !== 'tcp') return null;
-    if (!isAsciiToken(foundation)) return null;
-    const priority = Number(priorityText);
-    if (!Number.isInteger(priority) || priority < 0 || priority > 0xffffffff) return null;
+    if (protocol !== 'udp' && protocol !== 'tcp') continue;
+    if (!isAsciiToken(foundation)) continue;
+    const priorityNum = Number(priorityText);
+    if (!Number.isFinite(priorityNum) || priorityNum < 0) continue;
+    const priority = Math.min(Math.floor(priorityNum), 0xffffffff);
     const port = Number(portText);
-    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
     const type = tokens[7].toLowerCase();
-    if (!(CANDIDATE_TYPES as readonly string[]).includes(type)) return null;
+    if (!(CANDIDATE_TYPES as readonly string[]).includes(type)) continue;
     let tcpType: PackedCandidate['tcpType'] = null;
-    for (let i = 8; i + 1 < tokens.length; i += 2) {
+    for (let i = 8; i + 1 < tokens.length; i += 1) {
       if (tokens[i] === 'tcptype') {
         const value = tokens[i + 1].toLowerCase();
-        if (!(TCP_TYPES as readonly string[]).includes(value)) return null;
-        tcpType = value as PackedCandidate['tcpType'];
+        if ((TCP_TYPES as readonly string[]).includes(value)) {
+          tcpType = value as PackedCandidate['tcpType'];
+        }
       }
-      // raddr/rport/generation/network-id等の拡張は落とす（接続判定に不要）
+      // raddr/rport/generation/ufrag/network-id等の拡張は落とす
     }
-    if (protocol === 'tcp' && tcpType === null) return null;
+    if (protocol === 'tcp' && tcpType === null) tcpType = 'passive';
+    const address = rawAddress.replace(/^\[(.*)\]$/, '$1');
     const addr = parseCandidateAddress(address);
-    if (!addr) return null;
+    if (!addr) continue;
     const candidate: PackedCandidate = {
       foundation, protocol, priority, ...addr, port,
       type: type as PackedCandidate['type'], tcpType,
     };
     const key = JSON.stringify(candidate);
-    if (seen.has(key)) continue; // 完全重複だけ除去（経路は落とさない）
+    if (seen.has(key)) continue;
     seen.add(key);
     candidates.push(candidate);
   }
-  if (candidates.length === 0 || candidates.length > 255) return null;
+  if (candidates.length === 0) return fail('no-usable-candidates');
+  // 候補が多すぎる場合は優先度の高い順に255件まで（全体を落とさない）
+  const kept = candidates.length > 255
+    ? [...candidates].sort((a, b) => b.priority - a.priority).slice(0, 255)
+    : candidates;
   return {
-    ufrag, pwd, mid, fingerprint,
-    setup: setup as PackedSignal['setup'], sctpPort, maxMessageSize, candidates,
+    packed: {
+      ufrag, pwd, mid, fingerprint, setup, sctpPort, maxMessageSize, candidates: kept,
+    },
+    reason: null,
   };
+}
+
+/** SDPからv2に必要な項目を抽出する。抽出できない場合はnull（v1で発行） */
+export function extractPackedSignal(
+  sdp: string, kind: 'offer' | 'answer' = 'offer',
+): PackedSignal | null {
+  return extractPackedSignalInternal(sdp, kind).packed;
+}
+/** v2抽出が失敗する理由コード（成功時はnull）。開発時の切り分け用 */
+export function diagnosePackedSignal(
+  sdp: string, kind: 'offer' | 'answer' = 'offer',
+): SignalFallbackReason | null {
+  return extractPackedSignalInternal(sdp, kind).reason;
 }
 
 /** 抽出項目からテンプレートSDPを再構成する（定型行はChrome生成形式に倣う） */
@@ -397,8 +467,13 @@ export function buildSdpFromPacked(packed: PackedSignal): string {
 }
 
 function packSignalV2(payload: SignalPayload): Uint8Array | null {
-  const packed = extractPackedSignal(payload.sdp);
-  if (!packed) return null;
+  const { packed, reason } = extractPackedSignalInternal(payload.sdp, payload.kind);
+  lastSignalFallbackReason = reason;
+  if (!packed) {
+    // 開発時判別用（UI表示なし）。実機でTIMS1.発行になったらここを見る
+    console.debug('[peer] v2短縮抽出失敗のためv1形式で発行:', reason);
+    return null;
+  }
   const bytes: number[] = [];
   const pushStr = (text: string) => {
     bytes.push(text.length);
