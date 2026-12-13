@@ -53,7 +53,14 @@ import {
   writeEvent,
   writeItem,
   writeTransferPair,
+  getRemoteDbSnapshot,
+  importDbToLocal,
 } from './lib/store';
+import {
+  childJoinWithOfferCode, disconnectChild, getPeerState, hostAcceptAnswerCode,
+  hostCreateOfferCode, hostDisconnectAll, serverConnect, serverDisconnect,
+  serverUploadLocalDb, subscribePeer,
+} from './lib/peer';
 import { collectUserNames, membershipModesOf, unionNames, validateUserName } from './lib/users';
 import {
   UserManageOrigin,
@@ -2412,6 +2419,212 @@ function EventScreen(props: {
   );
 }
 
+// ---- 端末連携（ローカル版のみ） ----
+// 方式A WebRTC手動ペアリング（サーバー不要）／方式B 親機サーバー（server.mjs）。
+// どちらも子機の書き込みは親側で直列適用され、子機のlocalStorageは上書きされない。
+function PeerScreen(props: { onClose: () => void; onNotice: (s: string) => void }) {
+  const [, setTick] = useState(0);
+  useEffect(() => subscribePeer(() => setTick((t) => t + 1)), []);
+  const peer = getPeerState();
+  const [method, setMethod] = useState<'webrtc' | 'server'>('webrtc');
+  const [offerCode, setOfferCode] = useState('');
+  const [answerInput, setAnswerInput] = useState('');
+  const [offerInput, setOfferInput] = useState('');
+  const [answerCode, setAnswerCode] = useState('');
+  const [serverUrl, setServerUrl] = useState(() =>
+    window.location.protocol === 'http:' ? window.location.origin : 'http://192.168.0.10:8787');
+  const [serverCode, setServerCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [localError, setLocalError] = useState('');
+
+  const run = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    setLocalError('');
+    try { await fn(); } catch (e) {
+      setLocalError(e instanceof Error ? e.message : String(e));
+      requestErrorBeep();
+    } finally { setBusy(false); }
+  };
+  const copyText = async (text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      props.onNotice(`${label}をコピーしました`);
+    } catch {
+      setLocalError('コピーできませんでした。長押し等で選択してコピーしてください');
+    }
+  };
+  const roleLabel = peer.role === 'host'
+    ? `親機（子機${peer.peerCount}台接続中${peer.pendingCount ? `・接続待ち${peer.pendingCount}枠` : ''}）`
+    : peer.role === 'child' ? '子機（親機に接続中）'
+    : peer.role === 'server-child' ? '子機（親機サーバーに接続中）'
+    : '未接続（この端末のデータ）';
+
+  return (
+    <FullScreen code="C07CC" title="端末連携" trackDirty={false} onClose={props.onClose}>
+      <ScreenBody>
+        <div className="tpeer-scroll">
+          <table className="ttable tpeer-status">
+            <tbody>
+              <tr><th>状態</th><td>{roleLabel}</td></tr>
+              {peer.status && <tr><th>案内</th><td>{peer.status}</td></tr>}
+            </tbody>
+          </table>
+          {(localError || peer.error) && (
+            <Alert severity="error" sx={{ mt: 1 }}>{localError || peer.error}</Alert>
+          )}
+          <Box className="tpeer-method-row">
+            <Button
+              className={method === 'webrtc' ? 'tbtn-selected' : undefined}
+              aria-pressed={method === 'webrtc'}
+              onClick={() => setMethod('webrtc')}
+            >WebRTC手動ペアリング</Button>
+            <Button
+              className={method === 'server' ? 'tbtn-selected' : undefined}
+              aria-pressed={method === 'server'}
+              onClick={() => setMethod('server')}
+            >親機サーバー</Button>
+          </Box>
+
+          {method === 'webrtc' && (
+            <>
+              <Typography className="tpeer-head">親機（この端末のデータが正）</Typography>
+              <Box className="tpeer-btn-row">
+                <Button disabled={busy || peer.role === 'child' || peer.role === 'server-child'}
+                  onClick={() => run(async () => setOfferCode(await hostCreateOfferCode()))}>
+                  接続コードを発行
+                </Button>
+                {offerCode && (
+                  <Button onClick={() => copyText(offerCode, '接続コード')}>コードをコピー</Button>
+                )}
+                {peer.role === 'host' && (
+                  <Button color="error" onClick={() => { hostDisconnectAll(); setOfferCode(''); }}>
+                    親機を終了
+                  </Button>
+                )}
+              </Box>
+              {offerCode && (
+                <textarea className="tpeer-code" readOnly value={offerCode} rows={3}
+                  aria-label="接続コード（子機へ渡す）" onFocus={(e) => e.target.select()} />
+              )}
+              <textarea className="tpeer-code" value={answerInput} rows={2}
+                aria-label="応答コード（子機から受け取る）"
+                placeholder="子機の応答コードをここに貼り付け"
+                onChange={(e) => setAnswerInput(e.target.value)} />
+              <Box className="tpeer-btn-row">
+                <Button disabled={busy || !answerInput.trim()}
+                  onClick={() => run(async () => {
+                    await hostAcceptAnswerCode(answerInput);
+                    setAnswerInput('');
+                  })}>
+                  応答コードで接続
+                </Button>
+              </Box>
+              <Typography className="tpeer-head">子機（親機のデータを表示・操作）</Typography>
+              <textarea className="tpeer-code" value={offerInput} rows={2}
+                aria-label="接続コード（親機から受け取る）"
+                placeholder="親機の接続コードをここに貼り付け"
+                onChange={(e) => setOfferInput(e.target.value)} />
+              <Box className="tpeer-btn-row">
+                <Button disabled={busy || !offerInput.trim() || peer.role === 'host'}
+                  onClick={() => run(async () => setAnswerCode(await childJoinWithOfferCode(offerInput)))}>
+                  応答コードを生成
+                </Button>
+                {answerCode && (
+                  <Button onClick={() => copyText(answerCode, '応答コード')}>コードをコピー</Button>
+                )}
+                {peer.role === 'child' && (
+                  <Button color="error" onClick={() => disconnectChild('切断しました。自分のデータ表示に戻りました')}>
+                    切断
+                  </Button>
+                )}
+              </Box>
+              {answerCode && (
+                <textarea className="tpeer-code" readOnly value={answerCode} rows={3}
+                  aria-label="応答コード（親機へ渡す）" onFocus={(e) => e.target.select()} />
+              )}
+              <ScreenNote>
+                手順：親機で接続コードを発行→子機に渡す（コピーしてメッセージ等で送信）→
+                子機で応答コードを生成→親機に渡して接続。子機を増やす場合は台数分繰り返してください。
+                コードを知る端末だけが接続でき、データは端末間を直接流れます。
+                つながらない場合は、親機スマホのテザリング／同一Wi-Fiに子機をつなぐと確実です
+                （モバイル回線同士は対称NAT等で直接経路が無いことがあります）。
+                切断したら再ペアリングが必要です。子機自身のデータは上書きされません。
+              </ScreenNote>
+            </>
+          )}
+
+          {method === 'server' && (
+            <>
+              <Typography className="tpeer-head">親機サーバーへ接続（サーバーのデータが正）</Typography>
+              <Box className="tpeer-field-row">
+                <span>URL</span>
+                <input className="tpeer-input" value={serverUrl}
+                  aria-label="親機サーバーURL"
+                  onChange={(e) => setServerUrl(e.target.value)} />
+              </Box>
+              <Box className="tpeer-field-row">
+                <span>コード</span>
+                <input className="tpeer-input" value={serverCode} inputMode="numeric"
+                  aria-label="ペアリングコード" placeholder="親機画面に表示される6桁"
+                  onChange={(e) => setServerCode(e.target.value)} />
+              </Box>
+              <Box className="tpeer-btn-row">
+                {peer.role !== 'server-child' ? (
+                  <Button disabled={busy || !serverUrl.trim() || !serverCode.trim()}
+                    onClick={() => run(async () => serverConnect(serverUrl.trim(), serverCode))}>
+                    接続
+                  </Button>
+                ) : (
+                  <Button color="error"
+                    onClick={() => serverDisconnect('切断しました。自分のデータ表示に戻りました')}>
+                    切断
+                  </Button>
+                )}
+              </Box>
+              {peer.role === 'server-child' && (
+                <Box className="tpeer-btn-row">
+                  <Button disabled={busy} onClick={() => run(serverUploadLocalDb)}>
+                    この端末のデータをサーバーへ送る
+                  </Button>
+                  <Button disabled={busy} onClick={() => run(async () => {
+                    const snap = getRemoteDbSnapshot();
+                    if (!snap) throw new Error('サーバーのデータがありません');
+                    importDbToLocal(snap);
+                    props.onNotice('サーバーのデータをこの端末に取り込みました');
+                  })}>
+                    サーバーのデータをこの端末へ取り込む
+                  </Button>
+                </Box>
+              )}
+              <Typography className="tpeer-head">親機サーバーの設定方法</Typography>
+              <ScreenNote>
+                1. 親機PCにNode.js（18以上）を入れ、リポジトリの server.mjs を置く。
+                2. 下のコマンドで起動すると、ペアリングコードと子機用URLが表示される。
+                3. 子機は同じWi-Fi／テザリング／Tailscale経由でそのURL
+                （http://親機IP:8787/）を開き、この画面でコードを入れて接続する。
+                httpsのページからはhttpのLANサーバーへ直接つなげないため、
+                子機は必ず親機URLから開くこと。データはサーバーの tims-db.json が正で、
+                既存データを移す場合は親機ブラウザで接続後に「この端末のデータをサーバーへ送る」、
+                戻す場合は「サーバーのデータをこの端末へ取り込む」を使う。
+                文化祭では親機スマホ／PCのテザリングに子機をつなぐ構成が確実。
+                サーバーをインターネットへ直接公開しないこと（コードを知る端末は読み書きできる）。
+              </ScreenNote>
+              <Box className="tpeer-field-row">
+                <input className="tpeer-input" readOnly value="node server.mjs"
+                  aria-label="親機サーバー起動コマンド" onFocus={(e) => e.target.select()} />
+                <Button onClick={() => copyText('node server.mjs', '起動コマンド')}>コピー</Button>
+              </Box>
+            </>
+          )}
+        </div>
+      </ScreenBody>
+      <ScreenActions>
+        <Button onClick={props.onClose}>戻る</Button>
+      </ScreenActions>
+    </FullScreen>
+  );
+}
+
 // ---------------- 本体 ----------------
 
 type SetupStep = 'mode' | 'user' | 'event' | null;
@@ -2496,6 +2709,10 @@ export default function App() {
   } | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const [modeAddOpen, setModeAddOpen] = useState(false);
+  const [peerOpen, setPeerOpen] = useState(false);
+  const [, setPeerTick] = useState(0);
+  useEffect(() => subscribePeer(() => setPeerTick((t) => t + 1)), []);
+  const peerState = getPeerState();
 
   useWakeLock(wakeLock);
 
@@ -3054,6 +3271,9 @@ export default function App() {
         {effectiveStep === 'user' && <PageNav pager={setupUserPager} />}
         {effectiveStep === 'event' && <PageNav pager={setupEventPager} />}
         <Box sx={{ flex: 1 }} />
+        {effectiveStep === 'mode' && (
+          <Button onClick={() => setPeerOpen(true)}>端末連携</Button>
+        )}
         {effectiveStep === 'user' && (
           <Button onClick={() => openUserManage('user')}>ユーザー管理</Button>
         )}
@@ -3088,11 +3308,17 @@ export default function App() {
   const noticeIsError = /足りません|できません|エラー/.test(notice) || Boolean(stateError);
   const storageWarning = getStorageWarning();
   // 10-300形風: 灰色表示行の中に状態ラベル（正常=緑地）
-  const syncLabel = isDemo
-    ? { text: 'デモモード', cls: 'tmsg-label tmsg-label-warn' }
-    : storageWarning
-      ? { text: storageWarning, cls: 'tmsg-label tmsg-label-error' }
-      : { text: 'ローカル保存', cls: 'tmsg-label' };
+  const syncLabel = peerState.role === 'host'
+    ? { text: `親機（子機${peerState.peerCount}台）`, cls: 'tmsg-label' }
+    : peerState.role === 'child'
+      ? { text: '子機（親機接続中）', cls: 'tmsg-label' }
+      : peerState.role === 'server-child'
+        ? { text: '子機（サーバー接続中）', cls: 'tmsg-label' }
+        : isDemo
+          ? { text: 'デモモード', cls: 'tmsg-label tmsg-label-warn' }
+          : storageWarning
+            ? { text: storageWarning, cls: 'tmsg-label tmsg-label-error' }
+            : { text: 'ローカル保存', cls: 'tmsg-label' };
   // 下部帯「メニュー」「レジ」は、モード・イベント・ユーザー選択済みなら
   // どの画面（ユーザー管理・入力画面等）からでも押せる。遷移待ち240msは
   // 他の遷移系ボタンと同じ。入力途中なら離脱ガードが破棄確認を挟む。
@@ -3113,7 +3339,8 @@ export default function App() {
       setCancelTarget(null);
       setUserManageOpen(false);
       setUserNameScreen(null);
-    setModeAddOpen(false);
+      setModeAddOpen(false);
+      setPeerOpen(false);
       setSetupStep(null);
       setSetupFromMenu(false);
       setSetupEventOnly(false);
@@ -3256,6 +3483,7 @@ export default function App() {
               { label: '履歴', onClick: () => setTab('history') },
               { label: '集計・精算', onClick: () => { summaryPagerRaw.setPage(0); setTab('summary'); } },
               { label: 'ユーザー管理', onClick: () => openUserManage('menu') },
+              { label: '端末連携', onClick: () => setPeerOpen(true) },
               {
                 label: 'イベント選択',
                 onClick: () => { setSetupFromMenu(true); setSetupEventOnly(true); setSetupStep('event'); },
@@ -3806,10 +4034,13 @@ export default function App() {
   const subScreenOpen = Boolean(
     checkoutOpen || confirmOpen || changeResult || reserveOpen || withdrawOpen || adjustOpen || transferOpen ||
     settlementPay || itemScreen || eventScreenOpen || cancelTarget ||
-    userNameScreen || userManageOpen || modeAddOpen,
+    userNameScreen || userManageOpen || modeAddOpen || peerOpen,
   );
   const renderSubScreen = () => (
     <>
+  {peerOpen && (
+    <PeerScreen onClose={() => setPeerOpen(false)} onNotice={setNotice} />
+  )}
   {confirmOpen && user && eventId && (
     <CartConfirmScreen
       lines={cartLines}

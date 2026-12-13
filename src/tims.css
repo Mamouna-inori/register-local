@@ -1090,3 +1090,16 @@ table.tsummary-compact th,table.tsummary-compact td{height:24px;padding:1px 6px;
   .tkeypad{max-width:1100px;margin-inline:auto;width:100%}
   .tform-stack>.tkeypad{max-width:none}
 }
+
+/* 端末連携（ローカル版）: 設定手順が長いためこの画面のみ内部スクロール */
+.tpeer-scroll{height:100%;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding-bottom:8px}
+.tpeer-status{width:100%}
+.tpeer-status th{text-align:left;width:72px}
+.tpeer-method-row,.tpeer-btn-row{display:flex;flex-wrap:wrap;gap:8px}
+.tpeer-head{color:var(--cyan,#41fbff);margin-top:6px}
+.tpeer-code{width:100%;box-sizing:border-box;background:#000;color:#fff;border:1px solid #d6d6d9;
+  font-family:monospace;font-size:12px;padding:6px;resize:vertical;word-break:break-all}
+.tpeer-field-row{display:flex;align-items:center;gap:8px}
+.tpeer-field-row>span{width:56px;flex-shrink:0}
+.tpeer-input{flex:1;min-width:0;background:#000;color:#fff;border:1px solid #d6d6d9;
+  font-family:inherit;font-size:16px;padding:8px}

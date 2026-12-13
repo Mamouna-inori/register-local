@@ -162,7 +162,94 @@ let storageWarning = '';
 export function getStorageWarning(): string { return storageWarning; }
 function storageKey(): string { return isDemo ? DEMO_KEY : DB_KEY; }
 
+// ---- 端末連携（WebRTC親子）用オーバーレイ ----
+// 子機接続中は親機DBのスナップショット（remoteDb）を表示・操作対象にし、
+// 自分のlocalStorage DBは一切上書きしない。書き込みは操作（SyncOp）として
+// 親機へ転送され、親機が直列適用して最新スナップショットを全子機へ配信する。
+// 切断したら remoteDb を外し、自分のデータ表示に戻る。
+export type SyncOp =
+  | { kind: 'addMode'; name: string; id: string }
+  | { kind: 'writeSharedItem'; item: Item }
+  | { kind: 'writeUser'; mode: ModeId; user: UserInfo }
+  | { kind: 'writeEvent'; mode: ModeId; event: EventInfo }
+  | { kind: 'writeItem'; eventId: string; item: Item; mode?: ModeId }
+  | { kind: 'writeEntry'; eventId: string; entry: LedgerEntry }
+  | { kind: 'renameUser'; mode: ModeId; target: UserInfo; newName: string; actor: string }
+  | { kind: 'saveUserWithModes'; mode: ModeId; target: UserInfo | null; name: string; modes: ModeId[]; actor: string }
+  | { kind: 'writeTransferPair'; args: Parameters<typeof writeTransferPair>[0] }
+  | { kind: 'cancelEntry'; eventId: string; entry: LedgerEntry; actor: string; cancelId: string; pairCancelId: string }
+  | { kind: 'resetDemo' };
+
+let remoteDb: LocalDb | null = null;
+let opSender: ((op: SyncOp) => void) | null = null;
+let suppressForwardDepth = 0;
+
+/** 子機として接続中か（親機DBオーバーレイ表示中） */
+export function isChildConnected(): boolean { return remoteDb !== null; }
+/** 親機スナップショットの適用／解除（nullで自分のデータに戻る） */
+export function setRemoteDb(next: LocalDb | null) {
+  remoteDb = next;
+  notify();
+}
+/** 子機の書き込み操作の送信先（peer層が登録。nullで解除） */
+export function setOpSender(sender: ((op: SyncOp) => void) | null) {
+  opSender = sender;
+}
+function forwardOp(op: SyncOp) {
+  if (remoteDb !== null && opSender && suppressForwardDepth === 0) opSender(op);
+}
+function suppressForward<T>(fn: () => T): T {
+  suppressForwardDepth += 1;
+  try { return fn(); } finally { suppressForwardDepth -= 1; }
+}
+async function suppressForwardAsync<T>(fn: () => Promise<T>): Promise<T> {
+  suppressForwardDepth += 1;
+  try { return await fn(); } finally { suppressForwardDepth -= 1; }
+}
+/** 親機側: 子機から届いた操作を自分のDBへ適用する（再転送しない） */
+export async function applyRemoteOp(op: SyncOp): Promise<void> {
+  await suppressForwardAsync(async () => {
+    switch (op.kind) {
+      case 'addMode': addMode(op.name, op.id); break;
+      case 'writeSharedItem': writeSharedItem(op.item); break;
+      case 'writeUser': writeUser(op.mode, op.user); break;
+      case 'writeEvent': writeEvent(op.mode, op.event); break;
+      case 'writeItem': writeItem(op.eventId, op.item, op.mode); break;
+      case 'writeEntry': writeEntry(op.eventId, op.entry); break;
+      case 'renameUser': await renameUser(op.mode, op.target, op.newName, op.actor); break;
+      case 'saveUserWithModes': await saveUserWithModes(op); break;
+      case 'writeTransferPair': writeTransferPair(op.args); break;
+      case 'cancelEntry': cancelEntry(op.eventId, op.entry, op.actor, op.cancelId, op.pairCancelId); break;
+      case 'resetDemo': resetDemo(); break;
+    }
+  });
+}
+/** 親機側: 配信する自分のDBスナップショット（オーバーレイは含めない） */
+export function getDbSnapshot(): LocalDb {
+  const local = loadLocalDb();
+  return JSON.parse(JSON.stringify(stripUndefined(local))) as LocalDb;
+}
+/** 子機側: 表示中オーバーレイ（楽観適用済み）のスナップショット */
+export function getRemoteDbSnapshot(): LocalDb | null {
+  if (!remoteDb) return null;
+  return JSON.parse(JSON.stringify(stripUndefined(remoteDb))) as LocalDb;
+}
+/** サーバー方式の取り込み用: DBをこの端末のlocalStorageへ保存する（明示操作時のみ） */
+export function importDbToLocal(next: LocalDb) {
+  db = next;
+  const wasRemote = remoteDb;
+  remoteDb = null;
+  saveDb();
+  remoteDb = wasRemote;
+  notify();
+}
+
 function loadDb(): LocalDb {
+  if (remoteDb) return remoteDb;
+  return loadLocalDb();
+}
+
+function loadLocalDb(): LocalDb {
   if (db) return db;
   let raw: string | null = null;
   try { raw = localStorage.getItem(storageKey()); }
@@ -180,6 +267,8 @@ function loadDb(): LocalDb {
 }
 
 function saveDb() {
+  // 子機接続中（オーバーレイ表示中）は自分のlocalStorageを上書きしない
+  if (remoteDb) return;
   if (!db) return;
   try {
     localStorage.setItem(storageKey(), JSON.stringify(stripUndefined(db)));
@@ -204,15 +293,25 @@ if (typeof window !== 'undefined') {
   });
 }
 
-export function resetDemo() { db = seedDemoDb(); saveDb(); notify(); }
+export function resetDemo() {
+  forwardOp({ kind: 'resetDemo' });
+  if (remoteDb) { remoteDb = seedDemoDb(); notify(); return; }
+  db = seedDemoDb(); saveDb(); notify();
+}
 export function pendingCount(): number { return 0; }
 export function isConnected(): boolean { return true; }
 
 export function getModes(): ModeDef[] { return loadDb().modes; }
 
-export function addMode(rawName: string): { ok: true; mode: ModeDef } | { ok: false; error: string } {
-  const result = addModeToDb(loadDb(), rawName, `mode-${newId()}`, Date.now());
-  if (result.ok) { saveDb(); notify(); }
+export function addMode(
+  rawName: string, presetId?: string,
+): { ok: true; mode: ModeDef } | { ok: false; error: string } {
+  const id = presetId ?? `mode-${newId()}`;
+  const result = addModeToDb(loadDb(), rawName, id, Date.now());
+  if (result.ok) {
+    forwardOp({ kind: 'addMode', name: rawName, id });
+    saveDb(); notify();
+  }
   return result;
 }
 
@@ -232,6 +331,7 @@ export function getSharedItems(): Item[] {
     .sort((a, b) => a.name.localeCompare(b.name, 'ja'));
 }
 export function writeSharedItem(item: Item) {
+  forwardOp({ kind: 'writeSharedItem', item });
   mutate((d) => { d.sharedItems[item.id] = item; });
 }
 export function getUsers(mode: ModeId): UsersState {
@@ -242,6 +342,7 @@ export function getUsers(mode: ModeId): UsersState {
   };
 }
 export function writeUser(mode: ModeId, user: UserInfo) {
+  forwardOp({ kind: 'writeUser', mode, user });
   mutate((d) => {
     if (!d.users[mode]) d.users[mode] = {};
     d.users[mode][user.id] = user;
@@ -255,6 +356,7 @@ export function getEvents(mode: ModeId): EventsState {
   };
 }
 export function writeEvent(mode: ModeId, event: EventInfo) {
+  forwardOp({ kind: 'writeEvent', mode, event });
   mutate((d) => {
     if (!d.events[mode]) d.events[mode] = {};
     d.events[mode][event.id] = event;
@@ -291,13 +393,18 @@ export function getEventData(eventId: string, mode?: ModeId): EventDataState {
 }
 
 export function writeItem(eventId: string, item: Item, mode?: ModeId) {
-  if (mode !== undefined && usesSharedCatalog(mode)) { writeSharedItem(item); return; }
+  forwardOp({ kind: 'writeItem', eventId, item, mode });
+  if (mode !== undefined && usesSharedCatalog(mode)) {
+    suppressForward(() => writeSharedItem(item));
+    return;
+  }
   mutate((d) => {
     if (!d.items[eventId]) d.items[eventId] = {};
     d.items[eventId][item.id] = item;
   });
 }
 export function writeEntry(eventId: string, entry: LedgerEntry) {
+  forwardOp({ kind: 'writeEntry', eventId, entry });
   mutate((d) => {
     if (!d.ledger[eventId]) d.ledger[eventId] = {};
     d.ledger[eventId][entry.id] = entry;
@@ -311,6 +418,7 @@ export async function renameUser(
   mode: ModeId, target: UserInfo, newName: string, actor: string,
 ): Promise<{ rewritten: number }> {
   if (target.name === newName) return { rewritten: 0 };
+  forwardOp({ kind: 'renameUser', mode, target, newName, actor });
   const d = loadDb();
   const datasets: ModeDataset[] = allModeIds().map((m) => {
     const events = getEvents(m).events;
@@ -358,9 +466,12 @@ export async function saveUserWithModes(args: {
   mode: ModeId; target: UserInfo | null; name: string; modes: ModeId[]; actor: string;
 }): Promise<{ sharedKey?: string }> {
   const { mode, target, name, modes, actor } = args;
+  forwardOp({ kind: 'saveUserWithModes', mode, target, name, modes, actor });
   const now = Date.now();
   let sharedKey = target ? sharedKeyOf(mode, target) : undefined;
-  if (target && target.name !== name) await renameUser(mode, target, name, actor);
+  if (target && target.name !== name) {
+    await suppressForwardAsync(() => renameUser(mode, target, name, actor));
+  }
   if (!sharedKey && modes.length > 1) sharedKey = `person-${target?.id ?? newId()}`;
   mutate((d) => {
     for (const m of d.modes.map((x) => x.id)) {
@@ -392,37 +503,45 @@ export function writeTransferPair(args: {
   fromMode: ModeId; fromEventId: string; fromEventName: string;
   toMode: ModeId; toEventId: string; toEventName: string;
   target: string; actor: string; counts: Counts; note?: string;
+  transferId?: string;
 }): string {
-  const transferId = newId();
+  const transferId = args.transferId ?? newId();
+  forwardOp({ kind: 'writeTransferPair', args: { ...args, transferId } });
   const now = Date.now();
   const counts = normalizeCounts(args.counts);
-  writeEntry(args.fromEventId, {
+  suppressForward(() => writeEntry(args.fromEventId, {
     id: `${transferId}-out`, type: 'transfer-out', createdAt: now,
     actor: args.actor, target: args.target, counts, note: args.note,
     transferId, counterpartMode: args.toMode,
     counterpartEventId: args.toEventId, counterpartEventName: args.toEventName,
-  });
-  writeEntry(args.toEventId, {
+  }));
+  suppressForward(() => writeEntry(args.toEventId, {
     id: `${transferId}-in`, type: 'transfer-in', createdAt: now,
     actor: args.actor, target: args.target, counts, note: args.note,
     transferId, counterpartMode: args.fromMode,
     counterpartEventId: args.fromEventId, counterpartEventName: args.fromEventName,
-  });
+  }));
   return transferId;
 }
 
-export function cancelEntry(eventId: string, entry: LedgerEntry, actor: string): boolean {
-  writeEntry(eventId, {
-    id: newId(), type: 'cancel', createdAt: Date.now(), actor, cancelsEntryId: entry.id,
-  });
+export function cancelEntry(
+  eventId: string, entry: LedgerEntry, actor: string,
+  presetCancelId?: string, presetPairCancelId?: string,
+): boolean {
+  const cancelId = presetCancelId ?? newId();
+  const pairCancelId = presetPairCancelId ?? newId();
+  forwardOp({ kind: 'cancelEntry', eventId, entry, actor, cancelId, pairCancelId });
+  suppressForward(() => writeEntry(eventId, {
+    id: cancelId, type: 'cancel', createdAt: Date.now(), actor, cancelsEntryId: entry.id,
+  }));
   if (entry.transferId && entry.counterpartEventId &&
       (entry.type === 'transfer-out' || entry.type === 'transfer-in')) {
     const counterpartEntryId = entry.type === 'transfer-out'
       ? `${entry.transferId}-in` : `${entry.transferId}-out`;
-    writeEntry(entry.counterpartEventId, {
-      id: newId(), type: 'cancel', createdAt: Date.now(), actor,
+    suppressForward(() => writeEntry(entry.counterpartEventId!, {
+      id: pairCancelId, type: 'cancel', createdAt: Date.now(), actor,
       cancelsEntryId: counterpartEntryId, note: 'モード間受け渡しのペア取消',
-    });
+    }));
     return true;
   }
   return false;
