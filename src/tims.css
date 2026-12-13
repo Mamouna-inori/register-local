@@ -120,6 +120,8 @@ input,select,textarea{font-family:var(--font);font-size:16px}
 .tfield-small .tfield-input:focus{padding:5px 9px}
 .tfield-standard .tfield-input{min-height:36px;padding:4px 4px;text-align:center}
 .tselect-btn{width:100%;justify-content:space-between;min-height:44px;text-align:left}
+.tprice-value{flex:1;text-align:right;font-variant-numeric:tabular-nums}
+.tprice-keypad-body{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:flex-end}
 
 /* ---- 全画面選択（旧Selectドロップダウン） ----
    配置基準は本文域全体を包む .tscan-wrap（position:relative）。

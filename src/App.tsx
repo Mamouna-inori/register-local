@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AddIcon, Alert, AmountKeypad, Box, Button, Card,
+  AddIcon, Alert, AmountKeypad, Box, PriceField, Button, Card,
   CardContent, CircularProgress, Divider, EditIcon, FormControl,
   Grid, IconButton, InputLabel, List, ListItem, ListItemText, ToggleButton,
   DownloadIcon, MenuItem, Paper, PersonAddIcon, RemoveIcon,
@@ -1644,13 +1644,15 @@ function ItemScreen(props: {
       <ScreenBody>
         <Stack spacing={1} className="tform-stack">
           <TextField label={isSet ? 'セット名称' : '名称'} value={name} onChange={(e) => setName(e.target.value)} />
-          <TextField
-            label={isSet ? 'セット価格（円）' : '価格（円）'} type="number" value={price}
-            onChange={(e) => {
+          <PriceField
+            label={isSet ? 'セット価格' : '価格'}
+            title={isSet ? 'セット価格設定' : '価格設定'}
+            code="C07AB"
+            value={price}
+            onChange={(v) => {
               setPriceTouched(true);
-              setPrice(Math.max(0, Math.trunc(Number(e.target.value)) || 0));
+              setPrice(v);
             }}
-            inputProps={{ min: 0, inputMode: 'numeric' }}
           />
           {isSet ? (
             <div className="tset-components">

@@ -885,6 +885,116 @@ export function Select(
   );
 }
 
+/** 頒布物価格欄: ボタン状表示を押すと全画面テンキー画面が出る
+ * （exe案内設定の女性専用車・10-300形行先設定の挙動）。
+ * Select置換画面と同方式（画面コード＋平体タイトル、走査ラグ、
+ * ブラウザの戻るで入力画面へ）。設定で反映、戻るで変更なし。
+ * 0円可、上限はAmountKeypadの8桁。 */
+export function PriceField(
+  props: {
+    label: string; value: number; code?: string;
+    /** テンキー画面のタイトル（省略時はlabel） */
+    title?: string;
+    onChange: (value: number) => void;
+  },
+) {
+  const [open, setOpen] = useState(false);
+  const [pending, setPending] = useState(props.value);
+  const press = usePressTransition();
+  const [pressKey, setPressKey] = useState('');
+  const idRef = useRef(0);
+  const close = () => {
+    const s = window.history.state as { timsId?: number } | null;
+    if (s?.timsId === idRef.current) {
+      window.history.replaceState({ timsConsumed: true }, '');
+    }
+    setOpen(false);
+  };
+  useEffect(() => {
+    if (!open) return;
+    openSelectScreens += 1;
+    idRef.current = -(++selectScreenSeq);
+    window.history.pushState(
+      { timsScreen: 'PRICE', timsId: idRef.current },
+      '',
+    );
+    const onPop = () => setOpen(false);
+    const onKey = (e: KeyboardEvent) => {
+      if (/^[0-9]$/.test(e.key)) {
+        setPending((v) => {
+          const next = Number(`${v || ''}${e.key}`);
+          return next <= 99999999 ? next : v;
+        });
+      } else if (e.key === 'Backspace') {
+        setPending((v) => Math.trunc(v / 10));
+      }
+    };
+    window.addEventListener('popstate', onPop);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('popstate', onPop);
+      window.removeEventListener('keydown', onKey);
+      openSelectScreens -= 1;
+    };
+  }, [open ]);
+  if (open) {
+    return (
+      <div className="tselect-screen" role="dialog" aria-label={props.title ?? props.label}>
+        <div className="tselect-title-row">
+          <span className="tselect-code">{props.code ?? 'C07AB'}</span>
+          <span className="ttitle">{props.title ?? props.label}</span>
+        </div>
+        <div className="tprice-keypad-body">
+          <AmountKeypad label={props.label} value={pending} onChange={setPending} />
+        </div>
+        <div className="toperation-row">
+          <button
+            type="button"
+            className={press.pressed && pressKey === 'back' ? 'tbtn tbtn-pressed' : 'tbtn'}
+            onClick={() => { setPressKey('back'); press.run(close); }}
+          >
+            戻る
+          </button>
+          <span style={{ flex: 1 }} />
+          <button
+            type="button"
+            className={[
+              'tbtn tbtn-set-blink',
+              press.pressed && pressKey === 'set' ? 'tbtn-pressed' : '',
+            ].join(' ')}
+            onClick={() => {
+              setPressKey('set');
+              press.run(() => {
+                close();
+                props.onChange(pending);
+              });
+            }}
+          >
+            設定
+          </button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="tfield">
+      <span className="tfield-label">{props.label}</span>
+      <button
+        type="button"
+        className={press.pressed ? 'tbtn tselect-btn tprice-btn tbtn-pressed' : 'tbtn tselect-btn tprice-btn'}
+        aria-label={`${props.label} ${props.value.toLocaleString()}円。押してテンキーで変更`}
+        onClick={() => press.run(() => {
+          setPending(props.value);
+          setOpen(true);
+        })}
+      >
+        <span className="tprice-value">{props.value.toLocaleString()}円</span>
+        <span aria-hidden="true">▼</span>
+      </button>
+    </div>
+  );
+}
+
 export function Tooltip(props: { title?: string; children?: React.ReactNode }) {
   return <span title={props.title}>{props.children}</span>;
 }
