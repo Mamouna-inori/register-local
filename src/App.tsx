@@ -3451,7 +3451,7 @@ export default function App() {
   );
 
   // 一覧ページング（exe前画面/次画面。スクロールさせず縦幅で1ページ行数を決める）
-  const setupModePager = usePager(modesList.length + 1,
+  const setupModePager = usePager(modesList.length + 2, // モード＋「＋ モード追加」＋「端末連携」
     // モードボタン高(.tmode-btn: exe S00AB 170x250比率)+格子間隔8
     (w) => (w < 600
       ? Math.min(108, Math.max(84, window.innerHeight * 0.15)) + 8
@@ -3697,9 +3697,19 @@ export default function App() {
                 </Button>
               </Grid>
             )}
+            {setupModePager.end > modesList.length + 1 && (
+              <Grid size={{ xs: 12, sm: 4 }}>
+                <Button
+                  className="tchoice-btn tmode-btn"
+                  onClick={() => blinkThen(() => setPeerOpen(true))}
+                >
+                  端末連携
+                </Button>
+              </Grid>
+            )}
           </Grid>
         {modesList.length === 0 && (
-          <ScreenNote>モードがありません。「＋ モード追加」から最初のモードを作成してください</ScreenNote>
+          <ScreenNote>モードがありません。「＋ モード追加」から最初のモードを作成するか、「端末連携」で親機・サーバーのデータを使ってください</ScreenNote>
         )}
         <ConfirmGuide verb="選択後" action="次へ" />
         </Box>
@@ -3867,7 +3877,7 @@ export default function App() {
         {effectiveStep === 'event' && <PageNav pager={setupEventPager} />}
         <Box sx={{ flex: 1 }} />
         {effectiveStep === 'mode' && (
-          <Button onClick={() => setPeerOpen(true)}>端末連携</Button>
+          <Button onClick={() => blinkThen(() => setPeerOpen(true))}>端末連携</Button>
         )}
         {effectiveStep === 'user' && (
           <Button onClick={() => openUserManage('user')}>ユーザー管理</Button>
