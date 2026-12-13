@@ -1062,10 +1062,15 @@ table.tsummary-compact th,table.tsummary-compact td{height:24px;padding:1px 6px;
 @media (prefers-reduced-motion:reduce){.tbtn-error.tbtn-set-blink{animation:none;background:#ff403c;color:#fff}}
 
 /* 初期選択S00AB: exeはボタン170x250がy111-361(本文436の25-83%)、
-   注記noInfoLabelは(400,367)でボタン直下6px。選択画面は格子を
-   本文中央に置き、注記・確定案内は格子直下=操作段直上に来る形へ
-   モード/イベント/ユーザーで統一する。 */
-.tsetup-pager{display:flex;flex-direction:column;justify-content:center}
+   注記noInfoLabelは(400,367)でボタン直下6px。選択画面(モード/
+   イベント/ユーザー)は注記統一規則(本文下部・操作段直上)の例外とし、
+   格子+注記+確定案内をひとまとまり(.tsetup-unit)で本文中央に置き、
+   注記は格子直下に付ける。操作段(戻る/次へ)は従来通り下部。
+   ページング実測域(.tsetup-pager)は本文全高のままにし、行数計算で
+   注記+確定案内分をreservedHeightとして差し引く。 */
+.tsetup-pager{display:flex;flex-direction:column}
+.tsetup-unit{margin:auto 0;width:100%}
+.tsetup-unit .tscreen-note{margin-top:4px}
 .tchoice-btn.tmode-btn{height:clamp(84px,15vh,108px);font-size:18px;
   white-space:normal;overflow-wrap:anywhere}
 @media (min-width:600px){

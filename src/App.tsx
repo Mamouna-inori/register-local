@@ -2599,13 +2599,13 @@ export default function App() {
     (w) => (w < 600
       ? Math.min(108, Math.max(84, window.innerHeight * 0.15)) + 8
       : Math.min(260, Math.max(180, window.innerHeight * 0.36)) + 8),
-    { columns: (w) => (w < 600 ? 1 : 3) });
+    { columns: (w) => (w < 600 ? 1 : 3), reservedHeight: 56 }); // 格子直下の注記+確定案内分
   const setupUserPager = usePager(usersState.users.length + 1,
-    (w) => (w >= 900 ? 96 : 68), { columns: (w) => (w < 600 ? 2 : 3) });
+    (w) => (w >= 900 ? 96 : 68), { columns: (w) => (w < 600 ? 2 : 3), reservedHeight: 56 }); // 格子直下の注記+確定案内分
   const setupEventPager = usePager(
     eventsState.events.filter((e) => !e.archived).length,
     (w) => (w >= 900 ? 96 : 68),
-    { columns: (w) => (w < 600 ? 1 : w < 900 ? 2 : 3) },
+    { columns: (w) => (w < 600 ? 1 : w < 900 ? 2 : 3), reservedHeight: 56 }, // 格子直下の注記+確定案内分
   );
   // スマホ幅は1列縦並び（名前左・価格右の1行ボタン56px）、
   // タブレットは3列格子、PCはauto-fill格子。行高はCSSのボタン高に合わせる
@@ -2811,6 +2811,7 @@ export default function App() {
       {effectiveStep === 'mode' && (
         <>
         <Box ref={setupModePager.ref} className="tsetup-pager" sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+          <Box className="tsetup-unit">
           <Grid container spacing={1}>
             {modesList.slice(setupModePager.start, setupModePager.end).map((def) => {
               const m = def.id;
@@ -2840,15 +2841,18 @@ export default function App() {
               </Grid>
             )}
           </Grid>
-        </Box>
         {modesList.length === 0 && (
           <ScreenNote>モードがありません。「＋ モード追加」から最初のモードを作成してください</ScreenNote>
         )}
+        <ConfirmGuide verb="選択後" action="次へ" />
+        </Box>
+        </Box>
         </>
       )}
       {effectiveStep === 'user' && mode && (
         <>
           <Box ref={setupUserPager.ref} className="tsetup-pager" sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+          <Box className="tsetup-unit">
           <Grid container spacing={1}>
             {usersState.users.slice(setupUserPager.start, setupUserPager.end).map((u) => {
               const selected = u.name === pendingUser;
@@ -2890,22 +2894,30 @@ export default function App() {
             </Grid>
             )}
           </Grid>
-          </Box>
           {!usersState.loaded && <ScreenNote>読み込み中…</ScreenNote>}
+          <ConfirmGuide verb="選択後" action="次へ" />
+          </Box>
+          </Box>
         </>
       )}
       {effectiveStep === 'event' && mode && (
         <>
           {!eventsState.loaded && eventsState.events.length === 0 ? (
-            <Stack alignItems="center" sx={{ py: 2 }}>
-              <CircularProgress />
-              <Typography variant="body2" color="info.main" sx={{ mt: 1 }}>
-                読み込み中…
-              </Typography>
-            </Stack>
+            <Box className="tsetup-pager" sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+              <Box className="tsetup-unit">
+                <Stack alignItems="center" sx={{ py: 2 }}>
+                  <CircularProgress />
+                  <Typography variant="body2" color="info.main" sx={{ mt: 1 }}>
+                    読み込み中…
+                  </Typography>
+                </Stack>
+                <ConfirmGuide verb="選択後" action="次へ" />
+              </Box>
+            </Box>
           ) : (
             <>
               <Box ref={setupEventPager.ref} className="tsetup-pager" sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+              <Box className="tsetup-unit">
               <Grid container spacing={1}>
                 {eventsState.events.filter((e) => !e.archived)
                   .slice(setupEventPager.start, setupEventPager.end).map((ev) => {
@@ -2924,15 +2936,16 @@ export default function App() {
                   );
                 })}
               </Grid>
-              </Box>
               {eventsState.events.length === 0 && (
                 <ScreenNote>イベントがありません</ScreenNote>
               )}
+              <ConfirmGuide verb="選択後" action="次へ" />
+              </Box>
+              </Box>
             </>
           )}
         </>
       )}
-      <ConfirmGuide verb="選択後" action="次へ" />
     </Box>
   );
 
