@@ -87,6 +87,27 @@ export function triggerScanTransition(): void {
 }
 
 /**
+ * 下部帯「メニュー」「レジ」からの離脱ガード。
+ * 入力画面（FullScreen）が登録し、入力途中なら破棄確認を挟んでから
+ * navigate を実行する。ガードが無い画面ではそのまま遷移する。
+ * 戻り値 true = ガードが処理した（呼び出し側は遷移しない）。
+ */
+export type LeaveGuard = (navigate: () => void) => boolean;
+const leaveGuards: LeaveGuard[] = [];
+export function registerLeaveGuard(guard: LeaveGuard): () => void {
+  leaveGuards.push(guard);
+  return () => {
+    const i = leaveGuards.indexOf(guard);
+    if (i >= 0) leaveGuards.splice(i, 1);
+  };
+}
+export function requestLeave(navigate: () => void): void {
+  const guard = leaveGuards[leaveGuards.length - 1];
+  if (guard && guard(navigate)) return;
+  navigate();
+}
+
+/**
  * 古いディスプレイ風の走査更新: 画面遷移時に旧画面を保持し、
  * 上から下へクリップを進めて新画面を露出する（stepsで帯状に書き換わる）。
  * 旧画面は遷移直前のDOMクローンをオーバーレイ表示するだけで、
@@ -1509,9 +1530,15 @@ export function usePager(
  *  ページが実際に変わる時だけ走査ラグを発火する（端では無効なので発火しない） */
 export function PageNav(props: { pager: Pager }) {
   const { pager } = props;
-  const go = (move: () => void) => () => {
-    move();
-    window.dispatchEvent(new Event(PAGE_SCAN_EVENT));
+  const press = usePressTransition();
+  const [pressKey, setPressKey] = useState('');
+  // ページングも画面遷移として、凹み→戻り→切替の待ちと走査ラグを適用する
+  const go = (move: () => void, key: string) => () => {
+    setPressKey(key);
+    press.run(() => {
+      move();
+      window.dispatchEvent(new Event(PAGE_SCAN_EVENT));
+    });
   };
   return (
     <span className="tpage-nav">
@@ -1520,17 +1547,17 @@ export function PageNav(props: { pager: Pager }) {
       </span>
       <button
         type="button"
-        className="tbtn tpage-btn"
+        className={press.pressed && pressKey === 'prev' ? 'tbtn tpage-btn tbtn-pressed' : 'tbtn tpage-btn'}
         aria-disabled={pager.page <= 0 || undefined}
-        onClick={() => { if (pager.page > 0) go(pager.prev)(); }}
+        onClick={() => { if (pager.page > 0) go(pager.prev, 'prev')(); }}
       >
         前画面
       </button>
       <button
         type="button"
-        className="tbtn tpage-btn"
+        className={press.pressed && pressKey === 'next' ? 'tbtn tpage-btn tbtn-pressed' : 'tbtn tpage-btn'}
         aria-disabled={pager.page >= pager.pageCount - 1 || undefined}
-        onClick={() => { if (pager.page < pager.pageCount - 1) go(pager.next)(); }}
+        onClick={() => { if (pager.page < pager.pageCount - 1) go(pager.next, 'next')(); }}
       >
         次画面
       </button>

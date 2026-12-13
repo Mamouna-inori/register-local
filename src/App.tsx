@@ -7,7 +7,8 @@ import {
   ConfirmGuide, DateSettingField, PageNav, ScanTransition, ScreenNote, Select, SettingRow, SettingScreen, TableNote,
   TextSettingField,
   Stack, TextField,
-  installPressHold, isSelectScreenOpen, triggerScanTransition, usePager,
+  installPressHold, isSelectScreenOpen, registerLeaveGuard, requestLeave,
+  triggerScanTransition, usePager, usePressTransition,
   Tooltip, Typography, VolumeOffIcon, VolumeUpIcon,
 } from './ui';
 import './tims.css';
@@ -204,6 +205,9 @@ function FullScreen(props: {
   children: React.ReactNode;
 }) {
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  // 下部帯「メニュー」「レジ」から破棄確認を経て遷移する場合の遷移先
+  const pendingAfterRef = useRef<(() => void) | null>(null);
+  const press = usePressTransition();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const initialSnapshotRef = useRef<string | null>(null);
   // 未変更判定: 開いた時点の入力値スナップショットと比較する。
@@ -252,6 +256,7 @@ function FullScreen(props: {
       if (isSelectScreenOpen()) return;
       if (stateRef.current.confirmDiscard) {
         // 破棄確認中の戻る = 入力画面へ戻る
+        pendingAfterRef.current = null;
         setConfirmDiscard(false);
         window.history.pushState(entry, '');
       } else if (isDirty()) {
@@ -283,6 +288,27 @@ function FullScreen(props: {
     onCloseRef.current();
   };
 
+  // 下部帯「メニュー」「レジ」からの離脱: 入力途中なら破棄確認を挟み、
+  // 「破棄して戻る」で閉じてから遷移先へ進む。未変更ならそのまま閉じて遷移。
+  // 設定行から開いたサブ入力（名称設定等）の未設定分は、その画面の「戻る」と
+  // 同じく確認なしで破棄される（親フォームの入力途中判定は従来通り）。
+  useEffect(() => registerLeaveGuard((navigate) => {
+    if (stateRef.current.closed) return false;
+    if (stateRef.current.confirmDiscard) {
+      pendingAfterRef.current = navigate;
+      return true;
+    }
+    if (isDirty()) {
+      pendingAfterRef.current = navigate;
+      setConfirmDiscard(true);
+      return true;
+    }
+    close();
+    navigate();
+    return true;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), []);
+
   if (confirmDiscard) {
     return (
       <Box data-scan-screen="discard" sx={{ height: '100%', minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
@@ -293,8 +319,16 @@ function FullScreen(props: {
         </ScreenBody>
         <ScreenNote>入力に戻る場合は「入力に戻る」を押してください。</ScreenNote>
         <ScreenActions>
-          <Button onClick={() => setConfirmDiscard(false)}>入力に戻る</Button>
-          <Button color="error" variant="contained" className="tbtn-set-blink" onClick={close}>破棄して戻る</Button>
+          <Button onClick={() => { pendingAfterRef.current = null; setConfirmDiscard(false); }}>入力に戻る</Button>
+          <Button
+          color="error" variant="contained" className="tbtn-set-blink"
+          onClick={() => {
+            const after = pendingAfterRef.current;
+            pendingAfterRef.current = null;
+            close();
+            after?.();
+          }}
+        >破棄して戻る</Button>
         </ScreenActions>
       </Box>
     );
@@ -309,16 +343,18 @@ function FullScreen(props: {
         // 全画面選択（Select置換）内のボタンは選択画面自身が処理する
         if (btn.closest('.tselect-screen')) return;
         const label = (btn.textContent ?? '').trim();
+        // 2段階画面の「戻る」（1段階目へ）は画面を閉じず、ボタン自身の
+        // 遷移待ち＋走査で段階を戻す
+        if (btn.classList.contains('tbtn-stage-back')) return;
         if (CLOSE_LABELS.includes(label)) {
-          if (isDirty()) {
-            e.preventDefault();
-            e.stopPropagation();
-            setConfirmDiscard(true);
-          } else {
-            e.preventDefault();
-            e.stopPropagation();
-            close();
-          }
+          // 戻るも遷移系ボタンとして凹み→戻り→遷移の待ちを適用する
+          e.preventDefault();
+          e.stopPropagation();
+          press.run(() => {
+            pendingAfterRef.current = null;
+            if (isDirty()) setConfirmDiscard(true);
+            else close();
+          });
         }
       }}
     >
@@ -446,6 +482,7 @@ function CountsEditor(props: {
   // ＋/−増減に加え、金種の行を押すと全画面テンキーで枚数を直接設定できる
   const [editing, setEditing] = useState<number | null>(null);
   const [pending, setPending] = useState(0);
+  const press = usePressTransition();
   const value = normalizeCounts(props.value);
   const setCount = (denom: number, n: number) => {
     const next = { ...value, [String(denom)]: Math.max(0, Math.trunc(n) || 0) };
@@ -478,7 +515,7 @@ function CountsEditor(props: {
                 <tr
                   key={d}
                   className={over ? 'tover tcount-row' : 'tcount-row'}
-                  onClick={() => { setPending(count); setEditing(d); }}
+                  onClick={() => press.run(() => { setPending(count); setEditing(d); })}
                   aria-label={`${d.toLocaleString()}円 ${count}枚。押して枚数設定`}
                 >
                   <td className="num tcount-denom">
@@ -818,6 +855,12 @@ function UserManageScreen(props: {
 }) {
   const pager = usePager(props.users.length, 52, { reservedHeight: 25 });
   const [editing, setEditing] = useState<UserInfo | 'new' | null>(null);
+  // 一覧⇔編集の内部遷移にも画面更新ラグ（走査）を適用する
+  const editingMountedRef = useRef(false);
+  useEffect(() => {
+    if (!editingMountedRef.current) { editingMountedRef.current = true; return; }
+    triggerScanTransition();
+  }, [editing]);
   const existingNames = props.existingNames;
   if (editing) {
     return (
@@ -1043,6 +1086,7 @@ function CartConfirmScreen(props: {
   qtyScreen?: React.ReactNode;
 }) {
   const pager = usePager(props.lines.length, 52, { reservedHeight: 50 });
+  const press = usePressTransition();
   return (
     <FullScreen code="C01AA" title="会計確認" trackDirty={false} onClose={props.onClose}>
       <ScreenBody>
@@ -1068,7 +1112,7 @@ function CartConfirmScreen(props: {
                   <tr
                     key={l.itemId}
                     className="tconfirm-row"
-                    onClick={() => props.onEditQty(l.itemId)}
+                    onClick={() => press.run(() => props.onEditQty(l.itemId))}
                   >
                     <td>
                       <span className="tcart-name">{l.name}</span>
@@ -1325,6 +1369,7 @@ function ChangeScreen(props: {
             checked={manual}
             label="実際に渡した金種が違う"
             onChange={(checked) => {
+              triggerScanTransition();
               setManual(checked);
               if (checked) setActual(recorded);
             }}
@@ -1557,7 +1602,7 @@ function WithdrawScreen(props: {
           </>
         ) : (
           <>
-            <Button onClick={goBack}>戻る</Button>
+            <Button className="tbtn-stage-back" onClick={goBack}>戻る</Button>
             <Button
               variant="contained"
               className={canConfirm ? 'tbtn-set-blink' : undefined}
@@ -1699,7 +1744,7 @@ function AdjustScreen(props: {
           </>
         ) : (
           <>
-            <Button onClick={goBack}>戻る</Button>
+            <Button className="tbtn-stage-back" onClick={goBack}>戻る</Button>
             <Button
               variant="contained"
               className={canConfirm ? 'tbtn-set-blink' : undefined}
@@ -1914,7 +1959,7 @@ function TransferScreen(props: {
           </>
         ) : (
           <>
-            <Button onClick={goBack}>戻る</Button>
+            <Button className="tbtn-stage-back" onClick={goBack}>戻る</Button>
             <Button
               variant="contained"
               className={canConfirm ? 'tbtn-set-blink' : undefined}
@@ -2832,8 +2877,8 @@ export default function App() {
               <Grid size={{ xs: 12, sm: 4 }}>
                 <Button
                   className={modesList.length === 0
-                    ? 'tchoice-btn tmode-btn tbtn-immediate tbtn-set-blink'
-                    : 'tchoice-btn tmode-btn tbtn-immediate'}
+                    ? 'tchoice-btn tmode-btn tbtn-set-blink'
+                    : 'tchoice-btn tmode-btn'}
                   onClick={() => setModeAddOpen(true)}
                 >
                   ＋ モード追加
@@ -2885,8 +2930,8 @@ export default function App() {
             <Grid size={{ xs: 6, sm: 4 }}>
               <Button
                 className={usersState.users.length === 0
-                  ? 'tchoice-btn tbtn-immediate tbtn-set-blink'
-                  : 'tchoice-btn tbtn-immediate'}
+                  ? 'tchoice-btn tbtn-set-blink'
+                  : 'tchoice-btn'}
                 onClick={() => setUserNameScreen({ target: null, selectAfter: true })}
               >
                 ＋ ユーザー追加
@@ -3048,32 +3093,48 @@ export default function App() {
     : storageWarning
       ? { text: storageWarning, cls: 'tmsg-label tmsg-label-error' }
       : { text: 'ローカル保存', cls: 'tmsg-label' };
+  // 下部帯「メニュー」「レジ」は、モード・イベント・ユーザー選択済みなら
+  // どの画面（ユーザー管理・入力画面等）からでも押せる。遷移待ち240msは
+  // 他の遷移系ボタンと同じ。入力途中なら離脱ガードが破棄確認を挟む。
+  // 未選択時は無効（凹み＋エラー音のみ）。
+  const goBottom = (target: TabId) => {
+    requestLeave(() => {
+      setCheckoutOpen(false);
+      setConfirmOpen(false);
+      setQtyTargetId(null);
+      setChangeResult(null);
+      setReserveOpen(false);
+      setWithdrawOpen(false);
+      setAdjustOpen(false);
+      setTransferOpen(false);
+      setSettlementPay(null);
+      setItemScreen(null);
+      setEventScreenOpen(false);
+      setCancelTarget(null);
+      setUserManageOpen(false);
+      setUserNameScreen(null);
+    setModeAddOpen(false);
+      setSetupStep(null);
+      setSetupFromMenu(false);
+      setSetupEventOnly(false);
+      setTab(target);
+    });
+  };
   const renderBottomBand = () => (
     <Box component="footer" aria-label="下部帯" className="tbottom-band">
       <Button
         className="tbottom-btn"
-        disabled={subScreenOpen || qtyTargetId !== null || !setupComplete}
-        aria-current={!effectiveStep && tab === 'menu' ? 'page' : undefined}
-        onClick={() =>
-          blinkThen(() => {
-            setSetupStep(null);
-            setSetupFromMenu(false);
-            setTab('menu');
-          })
-        }
+        disabled={!setupComplete}
+        aria-current={!effectiveStep && !subScreenOpen && qtyTargetId === null && tab === 'menu' ? 'page' : undefined}
+        onClick={() => goBottom('menu')}
       >
         メニュー
       </Button>
       <Button
         className="tbottom-btn tbottom-btn-register"
-        disabled={subScreenOpen || qtyTargetId !== null || !mode || !user || !currentEvent}
-        aria-current={!effectiveStep && tab === 'register' ? 'page' : undefined}
-        onClick={() =>
-          blinkThen(() => {
-            setSetupStep(null);
-            setTab('register');
-          })
-        }
+        disabled={!setupComplete}
+        aria-current={!effectiveStep && !subScreenOpen && qtyTargetId === null && tab === 'register' ? 'page' : undefined}
+        onClick={() => goBottom('register')}
       >
         レジ
       </Button>
