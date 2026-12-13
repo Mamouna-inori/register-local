@@ -5,7 +5,7 @@ import {
   Grid, IconButton, InputLabel, List, ListItem, ListItemText, ToggleButton,
   DownloadIcon, MenuItem, Paper, PersonAddIcon, RemoveIcon,
   PageNav, ScanTransition, ScreenNote, Select, Stack, TextField,
-  installPressHold, isSelectScreenOpen, usePager,
+  installPressHold, isSelectScreenOpen, triggerScanTransition, usePager,
   Tooltip, Typography, VolumeOffIcon, VolumeUpIcon,
 } from './ui';
 import './tims.css';
@@ -23,6 +23,7 @@ import {
   countsTotal,
   emptyCounts,
   isSetItem,
+  itemRecipients,
   normalizeCounts,
   yen,
 } from './lib/types';
@@ -495,6 +496,39 @@ function UserSelect(props: {
       <InputLabel>{props.label}</InputLabel>
       <Select code={props.code} label={props.label} title="ユーザー選択" value={props.value} onChange={(e) => props.onChange(e.target.value)}>
         {(props.users.includes(props.value) ? props.users : [...props.users, props.value]).map((u) => (
+          <MenuItem key={u} value={u}>{u}</MenuItem>
+        ))}
+      </Select>
+    </FormControl>
+  );
+}
+
+function UserMultiSelect(props: {
+  users: string[];
+  values: string[];
+  onChange: (users: string[]) => void;
+  label: string;
+  disabled?: boolean;
+  code?: string;
+}) {
+  const options = [
+    ...props.users,
+    ...props.values.filter((v) => !props.users.includes(v)),
+  ];
+  return (
+    <FormControl fullWidth disabled={props.disabled}>
+      <InputLabel>{props.label}</InputLabel>
+      <Select
+        code={props.code}
+        label={props.label}
+        title="ユーザー選択"
+        value={props.values[0] ?? ''}
+        multiple
+        values={props.values}
+        onChangeMultiple={props.onChange}
+        note="売上を受け取るユーザーをすべて選択してください"
+      >
+        {options.map((u) => (
           <MenuItem key={u} value={u}>{u}</MenuItem>
         ))}
       </Select>
@@ -1082,8 +1116,9 @@ function WithdrawScreen(props: {
   const [amount, setAmount] = useState(
     props.settlement ? countsTotal(props.settlement.counts) : 0,
   );
-  const [manual, setManual] = useState(!!props.settlement);
-  const [manualCounts, setManualCounts] = useState<Counts>(
+  // 2段階: 1画面目=対象/金額（テンキー）、2画面目=金種調整
+  const [step, setStep] = useState<1 | 2>(1);
+  const [counts, setCounts] = useState<Counts>(
     props.settlement ? normalizeCounts(props.settlement.counts) : emptyCounts(),
   );
   const [note, setNote] = useState(props.settlement ? '精算支払い' : '');
@@ -1093,21 +1128,34 @@ function WithdrawScreen(props: {
     () => (amount > 0 ? makeChange(amount, props.drawer) : null),
     [amount, props.drawer],
   );
-  const actual = manual ? manualCounts : suggestion ?? emptyCounts();
+  const actual = counts;
   const actualTotal = countsTotal(actual);
   const overCounts = DENOMINATIONS.some(
     (d) => (actual[String(d)] || 0) > (props.drawer[String(d)] || 0),
   );
   // 精算支払いでは金種差額で配分額より多く渡すこともあるため上限チェックを外し、
   // 差額は配分残高（未払い／渡し過ぎ）として残す
-  const canConfirm =
-    amount > 0 && (props.settlement || amount <= withdrawable) &&
-    actualTotal === amount && !overCounts &&
-    (suggestion !== null || manual);
+  const canNext =
+    amount > 0 && (props.settlement || amount <= withdrawable);
+  const canConfirm = canNext && actualTotal === amount && !overCounts;
+  const goNext = () => {
+    if (!(props.settlement && countsTotal(counts) === amount)) {
+      setCounts(suggestion ?? emptyCounts());
+    }
+    triggerScanTransition();
+    setStep(2);
+  };
+  const goBack = () => {
+    triggerScanTransition();
+    setStep(1);
+  };
   return (
     <FullScreen code="C07BA" title="出金記録" onClose={props.onClose}>
       <ScreenBody>
         <Stack spacing={1} className="tform-stack">
+          {step === 1 ? (
+            <>
+
           <UserSelect
             users={props.users}
             value={target}
@@ -1128,40 +1176,33 @@ function WithdrawScreen(props: {
           <AmountKeypad
             label={props.settlement ? '渡す額' : '出金額'}
             value={amount}
-            onChange={(v) => { setAmount(v); setManual(false); }}
+            onChange={setAmount}
           />
           {!props.settlement && amount > withdrawable && (
             <Alert severity="error">出金可能額を超えています</Alert>
           )}
-          {amount > 0 && (props.settlement || amount <= withdrawable) && suggestion !== null && !manual && (
+          <TextField label="メモ（任意）" value={note} onChange={(e) => setNote(e.target.value)} />
+            </>
+          ) : (
             <>
-              <Typography variant="subtitle2">金種の提案</Typography>
-              <DenomChips counts={suggestion} />
+          <Typography variant="subtitle2">
+            渡す金種の調整（{props.settlement ? '渡す額' : '出金額'} {yen(amount)}）
+          </Typography>
+          {suggestion === null && actualTotal !== amount && (
+            <Alert severity="error">レジ内の金種ではちょうど作れません。金種を調整してください。</Alert>
+          )}
+          <CountsEditor
+            label={props.settlement ? '渡す金種（精算の提案が入っています）' : '出す金種（提案が入っています）'}
+            value={counts}
+            onChange={setCounts}
+            maxCounts={props.drawer}
+          />
+          {actualTotal !== amount && (
+            <Alert severity="warning">金種の合計（{yen(actualTotal)}）が出金額（{yen(amount)}）と一致していません</Alert>
+          )}
+          {overCounts && <Alert severity="error">レジ内にない金種が含まれています</Alert>}
             </>
           )}
-          {amount > 0 && suggestion === null && !manual && (
-            <Alert severity="error">レジ内の金種ではちょうど作れません。手動で指定してください。</Alert>
-          )}
-          <ToggleButton
-            checked={manual}
-            label="金種を手動で指定"
-            onChange={(checked) => {
-              setManual(checked);
-              if (checked) setManualCounts(suggestion ?? manualCounts);
-            }}
-          />
-          {manual && (
-            <CountsEditor
-              label={props.settlement ? '渡す金種（精算の提案が入っています）' : '出す金種'}
-              value={manualCounts}
-              onChange={(c) => { setManualCounts(c); setAmount(countsTotal(c)); }}
-              maxCounts={props.drawer}
-            />
-          )}
-          {manual && actualTotal !== amount && (
-            <Alert severity="warning">金種の合計（{yen(actualTotal)}）が出金額と一致していません</Alert>
-          )}
-          <TextField label="メモ（任意）" value={note} onChange={(e) => setNote(e.target.value)} />
         </Stack>
       </ScreenBody>
       <ScreenNote>
@@ -1169,20 +1210,36 @@ function WithdrawScreen(props: {
         <b>{yen(props.settlement ? allocation : withdrawable)}</b>
       </ScreenNote>
       <ScreenActions>
-        <Button onClick={props.onClose}>キャンセル</Button>
-        <Button
-          variant="contained"
-          className={canConfirm ? 'tbtn-set-blink' : undefined}
-          disabled={!canConfirm}
-          onClick={() =>
-            props.onConfirm({
-              id: newId(), type: 'withdraw', createdAt: Date.now(), actor: props.actor,
-              target, counts: normalizeCounts(actual), note: note || undefined,
-            })
-          }
-        >
-          {props.settlement ? `${yen(amount)} の支払いを記録` : `${yen(amount)} を出金`}
-        </Button>
+        {step === 1 ? (
+          <>
+            <Button onClick={props.onClose}>キャンセル</Button>
+            <Button
+              variant="contained"
+              className={canNext ? 'tbtn-set-blink' : undefined}
+              disabled={!canNext}
+              onClick={goNext}
+            >
+              次へ
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button onClick={goBack}>戻る</Button>
+            <Button
+              variant="contained"
+              className={canConfirm ? 'tbtn-set-blink' : undefined}
+              disabled={!canConfirm}
+              onClick={() =>
+                props.onConfirm({
+                  id: newId(), type: 'withdraw', createdAt: Date.now(), actor: props.actor,
+                  target, counts: normalizeCounts(actual), note: note || undefined,
+                })
+              }
+            >
+              {props.settlement ? `${yen(amount)} の支払いを記録` : `${yen(amount)} を出金`}
+            </Button>
+          </>
+        )}
       </ScreenActions>
     </FullScreen>
   );
@@ -1195,6 +1252,8 @@ function AdjustScreen(props: {
   onClose: () => void;
   onConfirm: (e: LedgerEntry) => void;
 }) {
+  // 2段階: 1画面目=種別/対象/調整額（テンキー）、2画面目=金種調整
+  const [step, setStep] = useState<1 | 2>(1);
   const [kind, setKind] = useState<'expense' | 'shortage' | 'surplus'>('expense');
   const [target, setTarget] = useState(props.actor);
   const [counts, setCounts] = useState<Counts>(emptyCounts());
@@ -1214,10 +1273,29 @@ function AdjustScreen(props: {
     sign < 0 &&
     DENOMINATIONS.some((d) => (counts[String(d)] || 0) > (props.drawer[String(d)] || 0));
   const kindLabel = { expense: '経費支出', shortage: '現金不足', surplus: '現金余剰' }[kind];
+  const canNext = amount > 0;
+  const canConfirm = total > 0 && !overCounts && amount === total;
+  const goNext = () => {
+    // 金種調整の初期値は提案金種（作れない場合は合計一致時のみ現状維持）
+    const unlimited: Counts = {};
+    for (const d of DENOMINATIONS) unlimited[String(d)] = 999;
+    const suggestion = makeChange(amount, kind === 'surplus' ? unlimited : props.drawer);
+    if (suggestion) setCounts(suggestion);
+    else if (total !== amount) setCounts(emptyCounts());
+    triggerScanTransition();
+    setStep(2);
+  };
+  const goBack = () => {
+    triggerScanTransition();
+    setStep(1);
+  };
   return (
     <FullScreen code="C07BB" title="過不足調整" onClose={props.onClose}>
       <ScreenBody>
         <Stack spacing={1} className="tform-stack">
+          {step === 1 ? (
+            <>
+
           <FormControl fullWidth size="small">
             <InputLabel>種別</InputLabel>
             <Select code="C07BB" label="種別" value={kind} onChange={(e) => { const k = e.target.value as typeof kind; setKind(k); applyAmount(amount, k); }}>
@@ -1230,29 +1308,51 @@ function AdjustScreen(props: {
           <AmountKeypad
             label="調整額"
             value={amount}
-            onChange={(v) => applyAmount(v, kind)}
+            onChange={setAmount}
           />
+          <TextField label="メモ（任意）" value={note} onChange={(e) => setNote(e.target.value)} />
+            </>
+          ) : (
+            <>
+          <Typography variant="subtitle2">
+            対象の金種の調整（調整額 {yen(amount)}）
+          </Typography>
           {amount !== total && (
             <Alert severity="error">
-              レジ内の金種では {yen(amount)} をちょうど作れません。下の金種表で実際に動く金種を指定してください。
+              レジ内の金種では {yen(amount)} をちょうど作れません。実際に動く金種を指定してください。
             </Alert>
           )}
           <CountsEditor
-            label="対象の金種"
+            label="対象の金種（提案が入っています）"
             value={counts}
-            onChange={(c) => { setCounts(c); setAmount(countsTotal(c)); }}
+            onChange={setCounts}
             maxCounts={sign < 0 ? props.drawer : undefined}
           />
-          <TextField label="メモ（任意）" value={note} onChange={(e) => setNote(e.target.value)} />
           {overCounts && <Alert severity="error">レジ内にない金種が含まれています</Alert>}
+            </>
+          )}
         </Stack>
       </ScreenBody>
       <ScreenActions>
-        <Button onClick={props.onClose}>キャンセル</Button>
-        <Button
-          variant="contained"
-          className={total > 0 && !overCounts && amount === total ? 'tbtn-set-blink' : undefined}
-          disabled={total <= 0 || overCounts || amount !== total}
+        {step === 1 ? (
+          <>
+            <Button onClick={props.onClose}>キャンセル</Button>
+            <Button
+              variant="contained"
+              className={canNext ? 'tbtn-set-blink' : undefined}
+              disabled={!canNext}
+              onClick={goNext}
+            >
+              次へ
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button onClick={goBack}>戻る</Button>
+            <Button
+              variant="contained"
+              className={canConfirm ? 'tbtn-set-blink' : undefined}
+              disabled={!canConfirm}
           onClick={() => {
             const delta: Counts = {};
             for (const d of DENOMINATIONS) delta[String(d)] = sign * (counts[String(d)] || 0);
@@ -1263,8 +1363,10 @@ function AdjustScreen(props: {
             });
           }}
         >
-          調整を記録（{yen(sign * total)}）
-        </Button>
+              調整を記録（{yen(sign * total)}）
+            </Button>
+          </>
+        )}
       </ScreenActions>
     </FullScreen>
   );
@@ -1297,8 +1399,9 @@ function TransferScreen(props: {
   const [amount, setAmount] = useState(
     props.settlement ? countsTotal(props.settlement.counts) : 0,
   );
-  const [manual, setManual] = useState(!!props.settlement);
-  const [manualCounts, setManualCounts] = useState<Counts>(
+  // 2段階: 1画面目=相手/対象/受渡額（テンキー）、2画面目=金種調整
+  const [step, setStep] = useState<1 | 2>(1);
+  const [counts, setCounts] = useState<Counts>(
     props.settlement ? normalizeCounts(props.settlement.counts) : emptyCounts(),
   );
   const [toMode, setToMode] = useState<ModeId>(
@@ -1315,7 +1418,7 @@ function TransferScreen(props: {
     () => (amount > 0 ? makeChange(amount, props.drawer) : null),
     [amount, props.drawer],
   );
-  const actual = manual ? manualCounts : suggestion ?? emptyCounts();
+  const actual = counts;
   const actualTotal = countsTotal(actual);
   const overCounts = DENOMINATIONS.some(
     (d) => (actual[String(d)] || 0) > (props.drawer[String(d)] || 0),
@@ -1323,14 +1426,30 @@ function TransferScreen(props: {
   const toEvent = counterpartEvents.find((e) => e.id === toEventId) ?? null;
   // 精算支払いでは金種差額で配分額より多く渡すこともあるため上限チェックを外し、
   // 差額は配分残高（未払い／渡し過ぎ）として残す
-  const canConfirm =
+  const canNext =
     amount > 0 && (props.settlement || amount <= withdrawable) &&
-    actualTotal === amount && !overCounts &&
-    (suggestion !== null || manual) && toEvent !== null && counterpart !== undefined;
+    toEvent !== null && counterpart !== undefined;
+  const canConfirm =
+    canNext && actualTotal === amount && !overCounts;
+  const goNext = () => {
+    // 金種調整の初期値: 精算提案が額と一致していればそのまま、他は提案金種
+    if (!(props.settlement && countsTotal(counts) === amount)) {
+      setCounts(suggestion ?? emptyCounts());
+    }
+    triggerScanTransition();
+    setStep(2);
+  };
+  const goBack = () => {
+    triggerScanTransition();
+    setStep(1);
+  };
   return (
     <FullScreen code="C07BF" title="団体間調整" onClose={props.onClose}>
       <ScreenBody>
         <Stack spacing={1} className="tform-stack">
+          {step === 1 ? (
+            <>
+
           <FormControl fullWidth size="small">
             <InputLabel>相手モード</InputLabel>
             <Select
@@ -1390,41 +1509,33 @@ function TransferScreen(props: {
           <AmountKeypad
             label="受け渡し額"
             value={amount}
-            onChange={(v) => { setAmount(v); setManual(false); }}
+            onChange={setAmount}
           />
           {!props.settlement && amount > withdrawable && (
             <Alert severity="error">出金可能額を超えています</Alert>
           )}
-          {amount > 0 && (props.settlement || amount <= withdrawable) && suggestion !== null && !manual && (
-            <>
-              <Typography variant="subtitle2">金種の提案</Typography>
-              <DenomChips counts={suggestion} />
+          <TextField label="メモ（任意）" value={note} onChange={(e) => setNote(e.target.value)} />
             </>
+          ) : (
+            <>
+          <Typography variant="subtitle2">
+            渡す金種の調整（受け渡し額 {yen(amount)}）
+          </Typography>
+          {suggestion === null && actualTotal !== amount && (
+            <Alert severity="error">レジ内の金種ではちょうど作れません。金種を調整してください。</Alert>
           )}
-          {amount > 0 && suggestion === null && !manual && (
-            <Alert severity="error">レジ内の金種ではちょうど作れません。手動で指定してください。</Alert>
-          )}
-          <ToggleButton
-            checked={manual}
-            label="金種を手動で指定"
-            onChange={(checked) => {
-              setManual(checked);
-              if (checked) setManualCounts(suggestion ?? manualCounts);
-            }}
+          <CountsEditor
+            label={props.settlement ? '渡す金種（精算の提案が入っています）' : '渡す金種（提案が入っています）'}
+            value={counts}
+            onChange={setCounts}
+            maxCounts={props.drawer}
           />
-          {manual && (
-            <CountsEditor
-              label={props.settlement ? '渡す金種（精算の提案が入っています）' : '渡す金種'}
-              value={manualCounts}
-              onChange={(c) => { setManualCounts(c); setAmount(countsTotal(c)); }}
-              maxCounts={props.drawer}
-            />
-          )}
-          {manual && actualTotal !== amount && (
-            <Alert severity="warning">金種の合計（{yen(actualTotal)}）が受け渡し額と一致していません</Alert>
+          {actualTotal !== amount && (
+            <Alert severity="warning">金種の合計（{yen(actualTotal)}）が受け渡し額（{yen(amount)}）と一致していません</Alert>
           )}
           {overCounts && <Alert severity="error">レジ内にない金種が含まれています</Alert>}
-          <TextField label="メモ（任意）" value={note} onChange={(e) => setNote(e.target.value)} />
+            </>
+          )}
         </Stack>
       </ScreenBody>
       <ScreenNote>
@@ -1435,18 +1546,34 @@ function TransferScreen(props: {
         <b>{yen(props.settlement ? allocation : withdrawable)}</b>
       </ScreenNote>
       <ScreenActions>
-        <Button onClick={props.onClose}>キャンセル</Button>
-        <Button
-          variant="contained"
-          className={canConfirm ? 'tbtn-set-blink' : undefined}
-          disabled={!canConfirm}
-          onClick={() =>
-            toEvent && counterpart &&
-            props.onConfirm(target, normalizeCounts(actual), counterpart.mode, toEvent, note)
-          }
-        >
-          {yen(amount)} を受け渡す
-        </Button>
+        {step === 1 ? (
+          <>
+            <Button onClick={props.onClose}>キャンセル</Button>
+            <Button
+              variant="contained"
+              className={canNext ? 'tbtn-set-blink' : undefined}
+              disabled={!canNext}
+              onClick={goNext}
+            >
+              次へ
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button onClick={goBack}>戻る</Button>
+            <Button
+              variant="contained"
+              className={canConfirm ? 'tbtn-set-blink' : undefined}
+              disabled={!canConfirm}
+              onClick={() =>
+                toEvent && counterpart &&
+                props.onConfirm(target, normalizeCounts(actual), counterpart.mode, toEvent, note)
+              }
+            >
+              {yen(amount)} を受け渡す
+            </Button>
+          </>
+        )}
       </ScreenActions>
     </FullScreen>
   );
@@ -1469,7 +1596,9 @@ function ItemScreen(props: {
   const [priceTouched, setPriceTouched] = useState(props.initial !== null);
   const [unlimited, setUnlimited] = useState(props.initial != null && props.initial.stock == null);
   const [stock, setStock] = useState(props.initial?.stock ?? 10);
-  const [recipient, setRecipient] = useState(props.initial?.recipient ?? props.actor);
+  const [recipients, setRecipients] = useState<string[]>(
+    props.initial ? itemRecipients(props.initial) : [props.actor],
+  );
   const [componentQty, setComponentQty] = useState<Record<string, number>>(() => {
     const out: Record<string, number> = {};
     for (const c of props.initial?.components ?? []) out[c.itemId] = c.qty;
@@ -1489,7 +1618,7 @@ function ItemScreen(props: {
     (sum, { item, qty }) => sum + item.price * qty, 0,
   );
   const componentPager = usePager(candidates.length, 44, { reservedHeight: 26 });
-  const valid = name.trim().length > 0 && price >= 0 &&
+  const valid = name.trim().length > 0 && price >= 0 && recipients.length >= 1 &&
     (isSet
       ? selectedComponents.length > 0 && missingComponents.length === 0
       : unlimited || stock >= 0);
@@ -1602,8 +1731,8 @@ function ItemScreen(props: {
               )}
             </>
           )}
-          <UserSelect
-            users={props.users} value={recipient} onChange={setRecipient}
+          <UserMultiSelect
+            users={props.users} values={recipients} onChange={setRecipients}
             label={isSet ? 'セット受取人（構成品価格が全て0円の場合）' : '売上を受け取る人'}
             code="C07AB"
           />
@@ -1628,7 +1757,8 @@ function ItemScreen(props: {
               name: name.trim(),
               price,
               stock: isSet || unlimited ? null : stock,
-              recipient,
+              recipient: recipients[0],
+              recipients,
               ...(isSet
                 ? {
                     kind: 'set' as const,
@@ -2144,7 +2274,7 @@ export default function App() {
                   <Button
                     className={selected ? 'tchoice-btn tbtn-immediate tbtn-selected' : 'tchoice-btn tbtn-immediate'}
                     aria-pressed={selected}
-                    onClick={() => setPendingMode(m)}
+                    onClick={() => setPendingMode(selected ? null : m)}
                   >
                     {def.label}
                   </Button>
@@ -2182,7 +2312,7 @@ export default function App() {
                     <Button
                       className={selected ? 'tchoice-btn tbtn-immediate tbtn-selected' : 'tchoice-btn tbtn-immediate'}
                       aria-pressed={selected}
-                      onClick={() => setPendingUser(u.name)}
+                      onClick={() => setPendingUser(selected ? null : u.name)}
                     >
                       {u.name}
                     </Button>
@@ -2239,7 +2369,7 @@ export default function App() {
                       <Button
                         className={selected ? 'tchoice-btn tbtn-immediate tbtn-selected' : 'tchoice-btn tbtn-immediate'}
                         aria-pressed={selected}
-                        onClick={() => setPendingEvent(ev.id)}
+                        onClick={() => setPendingEvent(selected ? null : ev.id)}
                       >
                         <span>{ev.name}</span>
                         <span className="tchoice-sub">{ev.date}</span>
@@ -2291,7 +2421,7 @@ export default function App() {
                           {yen(l.price)} / 按分: {l.allocations.map((a) => `${a.recipient} ${yen(a.amount)}`).join('・')}
                         </span>
                       ) : (
-                        <span className="tcart-recipient">{yen(l.price)} / 受取: {l.recipient}</span>
+                        <span className="tcart-recipient">{yen(l.price)} / 受取: {(l.recipients ?? [l.recipient]).join('・')}</span>
                       )}
                     </td>
                     <td className="ctr">
@@ -2680,10 +2810,10 @@ export default function App() {
                     <ListItemText
                       primary={`${item.name}${isSetItem(item) ? '（セット）' : ''}${item.archived ? '（アーカイブ済み）' : ''}`}
                       secondary={isSetItem(item)
-                        ? `${yen(item.price)} / 構成: ${componentNames} / ${
+                        ? `${yen(item.price)} / 受取: ${itemRecipients(item).join('・')} / 構成: ${componentNames} / ${
                             remaining === null ? '在庫無制限' : `残り${remaining}セット`
                           } / 販売 ${sold?.soldQty ?? 0}点 ${yen(sold?.soldAmount ?? 0)}`
-                        : `${yen(item.price)} / 受取: ${item.recipient} / ${
+                        : `${yen(item.price)} / 受取: ${itemRecipients(item).join('・')} / ${
                             remaining === null ? '在庫無制限' : `残り${remaining}（初期${item.stock}）`
                           } / 販売 ${sold?.soldQty ?? 0}点 ${yen(sold?.soldAmount ?? 0)}${
                             (sold?.consumedQty ?? 0) > 0

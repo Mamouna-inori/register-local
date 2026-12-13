@@ -122,11 +122,17 @@ export interface Item {
   /** null = 無制限。セットは構成品の残在庫から算出するため常に null で保存する */
   stock: number | null;
   /**
-   * 単品: 売上受取人。
-   * セット: 構成品価格が全て0円で価格比按分できない場合の受取人（フォールバック）。
-   * 通常のセット売上は構成品価格比で各構成品の受取人へ按分される。
+   * 売上受取人の先頭（既存データ互換・表示フォールバック用）。
+   * 単品: 売上受取人。セット: 構成品価格が全て0円で価格比按分できない
+   * 場合の受取人（フォールバック）。通常のセット売上は構成品価格比で
+   * 各構成品の受取人へ按分される。
    */
   recipient: string;
+  /**
+   * 売上受取人（複数選択可、均等按分）。未設定の既存データは
+   * recipient 1人として読み込む（itemRecipients 参照）。
+   */
+  recipients?: string[];
   /** 'set' の場合のみセット頒布物。未設定は単品（既存データ互換） */
   kind?: 'set';
   /** セットの構成品（単品では未設定） */
@@ -138,6 +144,34 @@ export interface Item {
 
 export function isSetItem(item: Item): boolean {
   return item.kind === 'set';
+}
+
+/** 受取人リストの正規化（文字列のみ・重複除去・空除去） */
+export function normalizeRecipients(value: unknown): string[] {
+  const out: string[] = [];
+  for (const v of normalizeArray<unknown>(value)) {
+    if (typeof v === 'string' && v && !out.includes(v)) out.push(v);
+  }
+  return out;
+}
+
+/**
+ * 頒布物の売上受取人一覧。recipients があればそれを、
+ * 無ければ従来の単一 recipient を1人として返す（既存データ互換）。
+ */
+export function itemRecipients(item: Pick<Item, 'recipient' | 'recipients'>): string[] {
+  const list = normalizeRecipients(item.recipients);
+  if (list.length > 0) return list;
+  return item.recipient ? [item.recipient] : [];
+}
+
+/** 明細・構成品スナップショットの受取人一覧（既存データ互換） */
+export function lineRecipients(
+  line: Pick<SaleLine, 'recipient' | 'recipients'>,
+): string[] {
+  const list = normalizeRecipients(line.recipients);
+  if (list.length > 0) return list;
+  return line.recipient ? [line.recipient] : [];
 }
 
 /** 配列系フィールドの正規化（旧形式データ互換） */
@@ -171,8 +205,13 @@ export function normalizeItem(item: Item): Item {
     (item as { components?: unknown }).components,
   );
   const isSet = item.kind === 'set' || components.length > 0;
+  const recipients = normalizeRecipients(
+    (item as { recipients?: unknown }).recipients,
+  );
   return {
     ...item,
+    recipient: recipients[0] ?? item.recipient,
+    ...(recipients.length > 0 ? { recipients } : { recipients: undefined }),
     stock: typeof stock === 'number' && Number.isFinite(stock) ? stock : null,
     ...(isSet ? { kind: 'set' as const, components } : { kind: undefined, components: undefined }),
   };
@@ -184,14 +223,17 @@ export interface SaleLineComponent {
   name: string;
   /** セット1点あたりの構成数量 */
   qty: number;
+  /** 受取人の先頭（既存データ互換） */
   recipient: string;
+  /** 受取人一覧（複数時は構成品分を均等按分） */
+  recipients?: string[];
   /** 構成品の単価（会計時点） */
   price: number;
   /** セット1点あたり、この構成品へ按分された金額 */
   amount: number;
 }
 
-/** セット1点あたりの受取人別按分額（合計はセット価格と一致） */
+/** 1点あたりの受取人別按分額（合計は価格と一致。単品の複数受取人でも使う） */
 export interface SaleAllocation {
   recipient: string;
   amount: number;
@@ -202,10 +244,13 @@ export interface SaleLine {
   name: string;
   price: number;
   qty: number;
+  /** 受取人の先頭（既存データ互換） */
   recipient: string;
+  /** 受取人一覧（複数選択時。単一時は未設定でもよい） */
+  recipients?: string[];
   /** セットの場合のみ: 構成品スナップショット */
   components?: SaleLineComponent[];
-  /** セットの場合のみ: 受取人別按分（セット1点あたり） */
+  /** 受取人別按分（1点あたり。セット、または単品の複数受取人時） */
   allocations?: SaleAllocation[];
 }
 

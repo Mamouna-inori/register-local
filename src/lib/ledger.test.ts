@@ -557,3 +557,101 @@ describe('セット頒布物', () => {
     ]);
   });
 });
+
+describe('複数受取人（均等按分）', () => {
+  const joint: Item = {
+    id: 'joint', name: '合同誌', price: 1001, stock: 10,
+    recipient: 'まもうな', recipients: ['まもうな', 'Azusa'],
+    updatedAt: 0, updatedBy: 'まもうな',
+  };
+
+  it('単品の複数受取人は半分ずつ（端数は先頭へ1円）で合計一致', () => {
+    const line = buildSaleLine(joint, 3, [joint]);
+    expect(line.recipients).toEqual(['まもうな', 'Azusa']);
+    expect(line.allocations).toEqual([
+      { recipient: 'まもうな', amount: 501 },
+      { recipient: 'Azusa', amount: 500 },
+    ]);
+    const sale = entry({
+      id: 'j1', type: 'sale', items: [line], total: 3003,
+      received: { '1000': 3, '1': 3 }, change: {},
+    });
+    const agg = aggregate([sale], users);
+    expect(agg.users['まもうな'].sales).toBe(501 * 3);
+    expect(agg.users['Azusa'].sales).toBe(500 * 3);
+    expect(userItemSales(agg, 'Azusa')[0].soldAmount).toBe(500 * 3);
+    // 取消で戻る
+    const cancelled = aggregate(
+      [sale, entry({ id: 'jc', type: 'cancel', cancelsEntryId: 'j1' })], users,
+    );
+    expect(cancelled.users['Azusa'].sales).toBe(0);
+  });
+
+  it('3人なら1/3ずつ、既存の単一recipientは1人として読む', () => {
+    const trio: Item = {
+      ...joint, price: 1000,
+      recipients: ['まもうな', 'Azusa', 'TS583'],
+    };
+    expect(buildSaleLine(trio, 1, [trio]).allocations).toEqual([
+      { recipient: 'まもうな', amount: 334 },
+      { recipient: 'Azusa', amount: 333 },
+      { recipient: 'TS583', amount: 333 },
+    ]);
+    const legacy: Item = { ...joint, recipients: undefined };
+    const line = buildSaleLine(legacy, 1, [legacy]);
+    expect(line.allocations).toBeUndefined();
+    expect(line.recipient).toBe('まもうな');
+    // RTDBオブジェクト形式の recipients も正規化される
+    const raw = {
+      ...joint,
+      recipients: { 0: 'まもうな', 1: 'Azusa', 2: 'Azusa' },
+    } as unknown as Item;
+    expect(normalizeItem(raw).recipients).toEqual(['まもうな', 'Azusa']);
+  });
+
+  it('セットは構成品価格比の後、各構成品分を受取人複数で均等分割', () => {
+    const bookJoint: Item = {
+      id: 'bj', name: '新刊', price: 1000, stock: 10,
+      recipient: 'まもうな', recipients: ['まもうな', 'Azusa'],
+      updatedAt: 0, updatedBy: 'まもうな',
+    };
+    const sticker: Item = {
+      id: 'st', name: 'ステッカー', price: 300, stock: 10,
+      recipient: 'Azusa', updatedAt: 0, updatedBy: 'Azusa',
+    };
+    const set: Item = {
+      id: 'sj', name: 'セット', price: 1200, stock: null,
+      recipient: 'まもうな', recipients: ['まもうな', 'Azusa'],
+      kind: 'set',
+      components: [{ itemId: 'bj', qty: 1 }, { itemId: 'st', qty: 1 }],
+      updatedAt: 0, updatedBy: 'まもうな',
+    };
+    const line = buildSaleLine(set, 1, [bookJoint, sticker, set]);
+    // 価格比: 新刊923 / ステッカー277。新刊分は462/461、ステッカーはAzusaへ277
+    expect(line.components?.[0].recipients).toEqual(['まもうな', 'Azusa']);
+    expect(line.allocations).toEqual([
+      { recipient: 'まもうな', amount: 462 },
+      { recipient: 'Azusa', amount: 461 + 277 },
+    ]);
+    expect(
+      line.allocations!.reduce((s, a) => s + a.amount, 0),
+    ).toBe(1200);
+  });
+
+  it('構成品全て0円のセットはフォールバック受取人複数で均等分割', () => {
+    const free: Item = {
+      id: 'free2', name: '無料', price: 0, stock: null,
+      recipient: 'まもうな', updatedAt: 0, updatedBy: 'まもうな',
+    };
+    const set: Item = {
+      id: 'sf', name: 'セット', price: 501, stock: null,
+      recipient: 'まもうな', recipients: ['まもうな', 'Azusa'],
+      kind: 'set', components: [{ itemId: 'free2', qty: 1 }],
+      updatedAt: 0, updatedBy: 'まもうな',
+    };
+    expect(buildSaleLine(set, 1, [free, set]).allocations).toEqual([
+      { recipient: 'まもうな', amount: 251 },
+      { recipient: 'Azusa', amount: 250 },
+    ]);
+  });
+});

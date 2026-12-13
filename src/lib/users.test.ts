@@ -666,3 +666,37 @@ describe('membershipModesOf / 所属編集', () => {
     expect(names).toContain('まもうな');
   });
 });
+
+describe('複数受取人の改名伝播', () => {
+  it('renameInItem / renameInEntry が recipients 配列も書き換える', () => {
+    const item: Item = {
+      id: 'j', name: '合同誌', price: 1000, stock: 5,
+      recipient: 'まもうな', recipients: ['まもうな', 'Azusa'],
+      updatedAt: 0, updatedBy: 'まもうな',
+    };
+    const renamed = renameInItem(item, 'Azusa', 'あずさ');
+    expect(renamed?.recipients).toEqual(['まもうな', 'あずさ']);
+    expect(renamed?.recipient).toBe('まもうな');
+    const entry: LedgerEntry = {
+      id: 'e', type: 'sale', createdAt: 0, actor: 'まもうな', total: 1000,
+      items: [{
+        itemId: 'j', name: '合同誌', price: 1000, qty: 1,
+        recipient: 'まもうな', recipients: ['まもうな', 'Azusa'],
+        allocations: [
+          { recipient: 'まもうな', amount: 500 },
+          { recipient: 'Azusa', amount: 500 },
+        ],
+        components: [{
+          itemId: 'c', name: '構成', qty: 1, recipient: 'Azusa',
+          recipients: ['Azusa', 'まもうな'], price: 1000, amount: 1000,
+        }],
+      }],
+    };
+    const renamedEntry = renameInEntry(entry, 'Azusa', 'あずさ');
+    expect(renamedEntry?.items?.[0].recipients).toEqual(['まもうな', 'あずさ']);
+    expect(renamedEntry?.items?.[0].allocations?.[1].recipient).toBe('あずさ');
+    expect(renamedEntry?.items?.[0].components?.[0].recipients)
+      .toEqual(['あずさ', 'まもうな']);
+    expect(collectUserNames([], [item], [])).toContain('Azusa');
+  });
+});

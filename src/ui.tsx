@@ -64,6 +64,11 @@ export const SCAN_MS = 100;
 /** 前画面/次画面のページング切替を走査遷移へ知らせるイベント名 */
 const PAGE_SCAN_EVENT = 'tscan-page-change';
 
+/** 画面内の段階切替（団体間調整の1画面目⇔2画面目等）でも走査ラグを出す */
+export function triggerScanTransition(): void {
+  window.dispatchEvent(new Event(PAGE_SCAN_EVENT));
+}
+
 /**
  * 古いディスプレイ風の走査更新: 画面遷移時に旧画面を保持し、
  * 上から下へクリップを進めて新画面を露出する（stepsで帯状に書き換わる）。
@@ -699,10 +704,18 @@ export function Select(
     title?: string;
     onChange?: (e: { target: { value: string } }) => void;
     children?: React.ReactNode;
+    /** 複数選択（トグル式・最低1つ）。values / onChangeMultiple と併用 */
+    multiple?: boolean;
+    values?: string[];
+    onChangeMultiple?: (values: string[]) => void;
+    /** 選択画面の下部（操作段の上）に出す水色注記（※は自動付与） */
+    note?: string;
   },
 ) {
   const [open, setOpen] = useState(false);
-  const [pending, setPending] = useState<string | null>(null);
+  // 単一選択: undefined=未操作（現在値を表示）/ null=再押下で解除 / 文字列=選択中
+  const [pending, setPending] = useState<string | null | undefined>(undefined);
+  const [pendingMulti, setPendingMulti] = useState<string[]>([]);
   const press = usePressTransition();
   const [pressKey, setPressKey] = useState('');
   const items = React.Children.toArray(props.children)
@@ -710,6 +723,15 @@ export function Select(
       React.isValidElement(c))
     .map((c) => ({ value: c.props.value, label: c.props.children }));
   const current = items.find((i) => i.value === props.value);
+  const multiValues = props.values ?? [];
+  const closedLabel = props.multiple
+    ? multiValues
+        .map((v) => items.find((i) => i.value === v)?.label ?? v)
+        .join('・')
+    : current?.label ?? props.value;
+  const setDisabled = props.multiple
+    ? pendingMulti.length === 0
+    : pending === null || pending === undefined;
   const pager = usePager(items.length, (w) => (w >= 600 ? 72 : 62), {
     gap: 8,
     columns: (w) => (w >= 600 ? 2 : 1),
@@ -753,14 +775,33 @@ export function Select(
         <div className="tselect-screen-body" ref={pager.ref}>
           <div className="tselect-grid">
             {items.slice(pager.start, pager.end).map((i) => {
-              const selected = i.value === (pending ?? props.value);
+              const selected = props.multiple
+                ? pendingMulti.includes(i.value)
+                : i.value === (pending === undefined ? props.value : pending);
               return (
                 <button
                   key={i.value}
                   type="button"
                   className={['tbtn', 'tselect-item', selected ? 'tbtn-selected' : ''].join(' ')}
                   aria-pressed={selected}
-                  onClick={() => setPending(i.value)}
+                  onClick={() => {
+                    if (props.multiple) {
+                      // もう一度押したら選択解除
+                      setPendingMulti((prev) =>
+                        prev.includes(i.value)
+                          ? prev.filter((v) => v !== i.value)
+                          : [...prev, i.value],
+                      );
+                    } else {
+                      // 選択中をもう一度押したら選択解除
+                      setPending((prev) => {
+                        const cur = prev === undefined ? props.value : prev;
+                        return cur === i.value
+                          ? null
+                          : i.value;
+                      });
+                    }
+                  }}
                 >
                   {i.label}
                 </button>
@@ -768,6 +809,7 @@ export function Select(
             })}
           </div>
         </div>
+        {props.note && <ScreenNote>{props.note}</ScreenNote>}
         <div className="toperation-row">
           <button
             type="button"
@@ -782,15 +824,21 @@ export function Select(
             type="button"
             className={[
               'tbtn',
-              pending === null ? '' : 'tbtn-set-blink',
+              setDisabled ? '' : 'tbtn-set-blink',
               press.pressed && pressKey === 'set' ? 'tbtn-pressed' : '',
             ].join(' ')}
-            disabled={pending === null}
+            disabled={setDisabled}
             onClick={() => {
               setPressKey('set');
               press.run(() => {
                 closeSelect();
-                if (pending !== null) props.onChange?.({ target: { value: pending } });
+                if (props.multiple) {
+                  if (pendingMulti.length > 0) {
+                    props.onChangeMultiple?.(pendingMulti);
+                  }
+                } else if (pending !== null && pending !== undefined) {
+                  props.onChange?.({ target: { value: pending } });
+                }
               });
             }}
           >
@@ -805,9 +853,13 @@ export function Select(
       type="button"
       className={press.pressed ? 'tbtn tselect-btn tbtn-pressed' : 'tbtn tselect-btn'}
       disabled={props.disabled}
-      onClick={() => press.run(() => { setPending(null); setOpen(true); })}
+      onClick={() => press.run(() => {
+        setPending(undefined);
+        setPendingMulti([...multiValues]);
+        setOpen(true);
+      })}
     >
-      <span>{current?.label ?? props.value}</span>
+      <span>{closedLabel}</span>
       <span aria-hidden="true">▼</span>
     </button>
   );

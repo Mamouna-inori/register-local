@@ -8,6 +8,8 @@ import {
   countsTotal,
   emptyCounts,
   isSetItem,
+  itemRecipients,
+  lineRecipients,
   normalizeArray,
   normalizeComponents,
   normalizeCounts,
@@ -106,7 +108,7 @@ export function aggregate(entries: LedgerEntry[], userNames: string[]): Aggregat
         for (const line of normalizeArray<SaleLine>(e.items)) {
           const amount = line.price * line.qty;
           totalSales += amount;
-          // セットは受取人別按分（セット1点あたり）で売上を配る。
+          // 受取人別按分（1点あたり。セット／単品の複数受取人）で売上を配る。
           // 按分が無い／合計が価格と合わない旧データは recipient 全額に倒す
           const allocations = normalizeArray<SaleAllocation>(line.allocations)
             .filter((a) => a && typeof a.recipient === 'string' && Number.isFinite(a.amount));
@@ -248,7 +250,7 @@ export function userItemSales(agg: Aggregate, user: string): ItemSummary[] {
         .filter((a) => a && typeof a.recipient === 'string' && Number.isFinite(a.amount));
       if (allocations.length > 0 &&
           allocations.reduce((sum, a) => sum + a.amount, 0) === line.price) {
-        // セット: その人への按分額だけを売上とし、販売数はセット点数
+        // 按分あり: その人への按分額だけを売上とし、販売数は点数
         const mine = allocations
           .filter((a) => a.recipient === user)
           .reduce((sum, a) => sum + a.amount, 0);
@@ -291,16 +293,44 @@ export function allocateSetPrice(price: number, weights: number[]): number[] {
 }
 
 /**
+ * 金額を受取人へ均等按分する（最大剰余法、端数は先頭側から1円ずつ）。
+ * 合計は必ず元の金額と一致する。受取人が空なら空を返す。
+ */
+export function splitEqually(amount: number, recipients: string[]): SaleAllocation[] {
+  if (recipients.length === 0) return [];
+  const shares = allocateSetPrice(amount, recipients.map(() => 1));
+  // allocateSetPrice は amount<=0 で全て0を返すため、そのまま使える
+  return recipients.map((recipient, i) => ({ recipient, amount: shares[i] }));
+}
+
+/** 按分額を既存マップへ加算する（同一受取人は合算） */
+function addAllocations(
+  map: Map<string, number>,
+  allocations: SaleAllocation[],
+): void {
+  for (const a of allocations) {
+    map.set(a.recipient, (map.get(a.recipient) ?? 0) + a.amount);
+  }
+}
+
+/**
  * カート明細を台帳用 SaleLine にする。セットは構成品スナップショットと
- * 受取人別按分（セット1点あたり、合計＝セット価格）を埋め込むため、
+ * 受取人別按分（1点あたり、合計＝価格）を埋め込むため、
  * 後から構成品の価格・受取人を変えても過去売上には遡及しない。
+ * 単品でも受取人が複数なら均等按分を allocations に残す。
+ * セットは構成品価格比で按分した後、各構成品分を受取人複数で均等分割する。
  */
 export function buildSaleLine(item: Item, qty: number, allItems: Item[]): SaleLine {
+  const recipients = itemRecipients(item);
   const base: SaleLine = {
     itemId: item.id, name: item.name, price: item.price, qty,
-    recipient: item.recipient,
+    recipient: recipients[0] ?? item.recipient,
+    ...(recipients.length > 1 ? { recipients } : {}),
   };
-  if (!isSetItem(item)) return base;
+  if (!isSetItem(item)) {
+    if (recipients.length <= 1) return base;
+    return { ...base, allocations: splitEqually(item.price, recipients) };
+  }
   const byId = new Map(allItems.map((i) => [i.id, i]));
   const resolved = normalizeComponents(item.components)
     .map((c) => ({ comp: c, target: byId.get(c.itemId) }))
@@ -308,21 +338,29 @@ export function buildSaleLine(item: Item, qty: number, allItems: Item[]): SaleLi
       r.target !== undefined);
   const weights = resolved.map(({ comp, target }) => target.price * comp.qty);
   const amounts = allocateSetPrice(item.price, weights);
-  const components = resolved.map(({ comp, target }, i) => ({
-    itemId: target.id,
-    name: target.name,
-    qty: comp.qty,
-    recipient: target.recipient,
-    price: target.price,
-    amount: amounts[i],
-  }));
+  const components = resolved.map(({ comp, target }, i) => {
+    const compRecipients = itemRecipients(target);
+    return {
+      itemId: target.id,
+      name: target.name,
+      qty: comp.qty,
+      recipient: compRecipients[0] ?? target.recipient,
+      ...(compRecipients.length > 1 ? { recipients: compRecipients } : {}),
+      price: target.price,
+      amount: amounts[i],
+    };
+  });
   const allocationMap = new Map<string, number>();
   if (weights.reduce((s, w) => s + w, 0) <= 0) {
-    // 構成品が全て0円（または構成品不明）: セット受取人へ全額
-    allocationMap.set(item.recipient, item.price);
+    // 構成品が全て0円（または構成品不明）: セット受取人へ均等按分で全額
+    addAllocations(allocationMap, splitEqually(item.price, recipients));
+    if (allocationMap.size === 0) allocationMap.set(item.recipient, item.price);
   } else {
     for (const c of components) {
-      allocationMap.set(c.recipient, (allocationMap.get(c.recipient) ?? 0) + c.amount);
+      addAllocations(
+        allocationMap,
+        splitEqually(c.amount, lineRecipients(c)),
+      );
     }
   }
   return {
@@ -457,10 +495,13 @@ export function ledgerToCsv(entries: LedgerEntry[], cancelledIds: Set<string>): 
           const allocations = normalizeArray<SaleAllocation>(l.allocations);
           const components = normalizeArray<NonNullable<SaleLine['components']>[number]>(l.components);
           if (allocations.length === 0 && components.length === 0) {
-            return `${l.name} ${l.price}円x${l.qty} (${l.recipient})`;
+            return `${l.name} ${l.price}円x${l.qty} (${lineRecipients(l).join('・')})`;
           }
           const alloc = allocations
             .map((a) => `${a.recipient} ${a.amount}円`).join('・');
+          if (components.length === 0) {
+            return `${l.name} ${l.price}円x${l.qty} (按分: ${alloc})`;
+          }
           const comps = components
             .map((c) => `${c.name}x${c.qty}`).join('・');
           return `${l.name} ${l.price}円x${l.qty} (按分: ${alloc} / 構成: ${comps})`;

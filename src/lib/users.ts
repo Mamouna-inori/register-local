@@ -9,6 +9,8 @@ import {
   SaleLine,
   UserInfo,
   ALL_MODES,
+  itemRecipients,
+  lineRecipients,
   normalizeArray,
 } from './types';
 
@@ -194,12 +196,15 @@ export function validateUserName(
   return { ok: true, name };
 }
 
-/** 頒布物内の旧名参照（recipient / updatedBy）を新名へ。変更が無ければ null */
+/** 頒布物内の旧名参照（recipient / recipients / updatedBy）を新名へ。変更が無ければ null */
 export function renameInItem(item: Item, oldName: string, newName: string): Item | null {
-  if (item.recipient !== oldName && item.updatedBy !== oldName) return null;
+  const recipients = itemRecipients(item);
+  if (!recipients.includes(oldName) && item.updatedBy !== oldName) return null;
+  const renamed = recipients.map((r) => (r === oldName ? newName : r));
   return {
     ...item,
-    recipient: item.recipient === oldName ? newName : item.recipient,
+    recipient: renamed[0] ?? item.recipient,
+    ...(item.recipients ? { recipients: renamed } : {}),
     updatedBy: item.updatedBy === oldName ? newName : item.updatedBy,
   };
 }
@@ -214,10 +219,10 @@ export function renameInEntry(
   const targetHit = entry.target === oldName;
   const lines = normalizeArray<SaleLine>(entry.items);
   const linesHit = lines.some((l) =>
-    l.recipient === oldName ||
+    lineRecipients(l).includes(oldName) ||
     normalizeArray<SaleAllocation>(l.allocations).some((a) => a.recipient === oldName) ||
     normalizeArray<NonNullable<SaleLine['components']>[number]>(l.components)
-      .some((c) => c.recipient === oldName));
+      .some((c) => lineRecipients(c).includes(oldName)));
   if (!actorHit && !targetHit && !linesHit) return null;
   return {
     ...entry,
@@ -230,6 +235,12 @@ export function renameInEntry(
           items: lines.map((l) => ({
             ...l,
             recipient: l.recipient === oldName ? newName : l.recipient,
+            ...(l.recipients
+              ? {
+                  recipients: lineRecipients(l).map((r) =>
+                    r === oldName ? newName : r),
+                }
+              : {}),
             ...(l.allocations
               ? {
                   allocations: normalizeArray<SaleAllocation>(l.allocations).map((a) =>
@@ -240,8 +251,16 @@ export function renameInEntry(
               ? {
                   components: normalizeArray<
                     NonNullable<SaleLine['components']>[number]
-                  >(l.components).map((c) =>
-                    c.recipient === oldName ? { ...c, recipient: newName } : c),
+                  >(l.components).map((c) => ({
+                    ...c,
+                    recipient: c.recipient === oldName ? newName : c.recipient,
+                    ...(c.recipients
+                      ? {
+                          recipients: lineRecipients(c).map((r) =>
+                            r === oldName ? newName : r),
+                        }
+                      : {}),
+                  })),
                 }
               : {}),
           })),
@@ -281,16 +300,16 @@ export function collectUserNames(
   };
   for (const n of savedNames) add(n);
   for (const item of items) {
-    add(item.recipient);
+    for (const r of itemRecipients(item)) add(r);
     add(item.updatedBy);
   }
   for (const e of entries) {
     add(e.target);
     for (const l of normalizeArray<SaleLine>(e.items)) {
-      add(l.recipient);
+      for (const r of lineRecipients(l)) add(r);
       for (const a of normalizeArray<SaleAllocation>(l.allocations)) add(a.recipient);
       for (const c of normalizeArray<NonNullable<SaleLine['components']>[number]>(l.components)) {
-        add(c.recipient);
+        for (const r of lineRecipients(c)) add(r);
       }
     }
     add(e.actor);
