@@ -615,10 +615,13 @@ export function ToggleButton(
 }
 
 /**
- * 金額テンキー（exe C02AA行先設定のキーボード再現）:
- * exeは本文下部の全面パネル（11,286・778x99）に48x39キー（ピッチ50）を
- * 2段並べる（上段=英字＋無し、下段=１〜０＋←↑↓→）。入力中の値欄は
- * 黄色地。金額用に数字キー＋00＋←（1文字消去）＋クリアへ置き換え、
+ * 金額テンキー（exe C08AA案内簡易設定の踏襲、2026-12-13 Ogawa指示）:
+ * exeは上部に黒パネル（patternPanel 73,103・587x116、ラベル「パターン番号」
+ * ＋値欄patternBox 247,148・60x25白文字）、下部にキーパネル
+ * （panel 73,276・661x61）で54x43キー（ピッチ54、隙間なし）を
+ * １〜０＋←→の1段に並べ、エラーは固定位置の赤帯errorLabel
+ * （490,360・306x18、赤30地/白215文字）に出るためキーは動かない。
+ * 金額用に数字キー＋00＋←（1文字消去）＋クリアへ置き換え、
  * PC幅はexe同様の1段ストリップ、スマホは7列×2段に折る。
  * キーは通常ベベルボタン（押下で凹み、ビープはボタン共通処理）。
  */
@@ -650,7 +653,7 @@ export function AmountKeypad(
   ];
   return (
     <div className="tkeypad">
-      <div className="tkeypad-head">
+      <div className="tkeypad-panel">
         <span className="tkeypad-label">{props.label}</span>
         <span className="tkeypad-value" aria-label={`${props.label} ${props.value}${props.unit ?? '円'}`}>
           {props.formatValue ? props.formatValue(props.value) : props.value.toLocaleString()}{props.unit ?? '円'}

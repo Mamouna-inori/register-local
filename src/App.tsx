@@ -3990,7 +3990,6 @@ export default function App() {
             )}
           </Grid>
           {!usersState.loaded && <ScreenNote>読み込み中…</ScreenNote>}
-          <ScreenNote>{guestOnlyChild ? '親機がゲストのため、この端末はゲストのみ選択できます。' : 'ゲストはレジ打ち・履歴閲覧・端末連携・イベント選択・集計のみ利用できます。'}</ScreenNote>
           <ConfirmGuide verb="選択後" action="次へ" />
           </Box>
           </Box>
@@ -4354,7 +4353,6 @@ export default function App() {
               </Grid>
             ))}
           </Grid>
-          {isGuest && <ScreenNote>ゲストはレジ打ち・履歴閲覧・端末連携・イベント選択・集計のみ利用できます。</ScreenNote>}
           </Box>
         )}
 
@@ -4565,9 +4563,6 @@ export default function App() {
                 </table>
               </div>
             </Box>
-            {isGuest && (
-              <ScreenNote>ゲストはレジ金を利用できません。</ScreenNote>
-            )}
             <Box className="toperation-row tcash-actions">
               <PageNav pager={cashPager} />
               <Box className="toperation-spacer" />
@@ -4626,9 +4621,6 @@ export default function App() {
             </Paper>
             {eventData.entries.length === 0 && (
               <ScreenNote>まだ記録がありません。</ScreenNote>
-            )}
-            {isGuest && (
-              <ScreenNote>ゲストは履歴の閲覧のみで、記録取消・CSV書き出しはできません。</ScreenNote>
             )}
             <Box className="toperation-row">
               <PageNav pager={historyPager} />
@@ -4846,9 +4838,6 @@ export default function App() {
               </Paper>
             )}
             </Box>
-            {isGuest && (
-              <ScreenNote>ゲストは集計の閲覧のみで、精算支払い・団体間調整はできません。</ScreenNote>
-            )}
             <Box className="toperation-row tsummary-actions">
               <PageNav pager={summaryPager} />
               <Box sx={{ flex: 1 }} />
