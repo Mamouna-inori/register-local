@@ -170,7 +170,7 @@ function requestErrorBeep() {
 // ---- 全画面遷移（TIMS にはモーダルダイアログが無い） ----
 // 設定・入力・確認はすべて画面コード付きの全画面として表示する。
 // ブラウザの戻る操作は history に1段積んで受け、入力途中なら破棄確認画面を出す。
-const CLOSE_LABELS = ['キャンセル', '戻る'];
+const CLOSE_LABELS = ['戻る'];
 
 // 履歴管理の根本方針: 閉じる際に history.back() は呼ばない。
 // back() は非同期トラバーサルで、差し替え遷移（ユーザー管理→編集など）では
@@ -699,7 +699,7 @@ function ModeAddScreen(props: {
       </ScreenBody>
       <ConfirmGuide action="追加" />
       <ScreenActions>
-        <Button onClick={props.onClose}>キャンセル</Button>
+        <Button onClick={props.onClose}>戻る</Button>
         <Button
           variant="contained"
           className={valid ? 'tbtn-set-blink' : undefined}
@@ -798,7 +798,7 @@ function UserNameScreen(props: {
       </ScreenBody>
       <ConfirmGuide action="保存" />
       <ScreenActions>
-        <Button onClick={props.onClose} disabled={saving}>キャンセル</Button>
+        <Button onClick={props.onClose} disabled={saving}>戻る</Button>
         <Button variant="contained" className={valid && !saving ? 'tbtn-set-blink' : undefined} onClick={() => void save()} disabled={!valid || saving}>
           {saving ? '保存中…' : '保存'}
         </Button>
@@ -1405,7 +1405,7 @@ function ReserveScreen(props: {
       </ScreenBody>
       <ConfirmGuide action={`${yen(total)} を追加`} />
       <ScreenActions>
-        <Button onClick={props.onClose}>キャンセル</Button>
+        <Button onClick={props.onClose}>戻る</Button>
         <Button
           variant="contained"
           className={total > 0 ? 'tbtn-set-blink' : undefined}
@@ -1545,7 +1545,7 @@ function WithdrawScreen(props: {
       <ScreenActions>
         {step === 1 ? (
           <>
-            <Button onClick={props.onClose}>キャンセル</Button>
+            <Button onClick={props.onClose}>戻る</Button>
             <Button
               variant="contained"
               className={canNext ? 'tbtn-set-blink' : undefined}
@@ -1687,7 +1687,7 @@ function AdjustScreen(props: {
       <ScreenActions>
         {step === 1 ? (
           <>
-            <Button onClick={props.onClose}>キャンセル</Button>
+            <Button onClick={props.onClose}>戻る</Button>
             <Button
               variant="contained"
               className={canNext ? 'tbtn-set-blink' : undefined}
@@ -1902,7 +1902,7 @@ function TransferScreen(props: {
       <ScreenActions>
         {step === 1 ? (
           <>
-            <Button onClick={props.onClose}>キャンセル</Button>
+            <Button onClick={props.onClose}>戻る</Button>
             <Button
               variant="contained"
               className={canNext ? 'tbtn-set-blink' : undefined}
@@ -2152,7 +2152,7 @@ function ItemScreen(props: {
       </ScreenBody>
       <ConfirmGuide action="保存" />
       <ScreenActions>
-        <Button onClick={props.onClose}>キャンセル</Button>
+        <Button onClick={props.onClose}>戻る</Button>
         <Button
           variant="contained"
           className={valid ? 'tbtn-set-blink' : undefined}
@@ -2353,7 +2353,7 @@ function EventScreen(props: {
       </ScreenBody>
       <ConfirmGuide action="作成" />
       <ScreenActions>
-        <Button onClick={props.onClose}>キャンセル</Button>
+        <Button onClick={props.onClose}>戻る</Button>
         <Button
           variant="contained"
           className={name.trim() && date && !copyLoading ? 'tbtn-set-blink' : undefined}
@@ -3880,7 +3880,7 @@ export default function App() {
       </ScreenNote>
       <ConfirmGuide verb="内容を確認後" action="取り消す" />
       <ScreenActions>
-        <Button onClick={() => setCancelTarget(null)}>キャンセル</Button>
+        <Button onClick={() => setCancelTarget(null)}>戻る</Button>
         <Button
           color="error"
           variant="contained"
