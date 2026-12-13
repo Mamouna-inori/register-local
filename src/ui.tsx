@@ -44,8 +44,21 @@ export function installPressHold(): () => void {
   const timers = new WeakMap<HTMLElement, number>();
   const onDown = (e: PointerEvent) => {
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const el = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button.tbtn');
-    if (!el || el.disabled) return;
+    const el = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button.tbtn, button.tcard-action');
+    if (!el) return;
+    el.classList.add('tbtn-pressed-hold');
+    const prev = timers.get(el);
+    if (prev !== undefined) window.clearTimeout(prev);
+    timers.set(el, window.setTimeout(() => {
+      el.classList.remove('tbtn-pressed-hold');
+      timers.delete(el);
+    }, PRESS_HOLD_MS));
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.repeat || (e.key !== 'Enter' && e.key !== ' ')) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const el = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button.tbtn, button.tcard-action');
+    if (!el) return;
     el.classList.add('tbtn-pressed-hold');
     const prev = timers.get(el);
     if (prev !== undefined) window.clearTimeout(prev);
@@ -55,7 +68,11 @@ export function installPressHold(): () => void {
     }, PRESS_HOLD_MS));
   };
   document.addEventListener('pointerdown', onDown, true);
-  return () => document.removeEventListener('pointerdown', onDown, true);
+  document.addEventListener('keydown', onKey, true);
+  return () => {
+    document.removeEventListener('pointerdown', onDown, true);
+    document.removeEventListener('keydown', onKey, true);
+  };
 }
 
 /** 走査（スキャン）遷移の所要時間。exeの400ms周期より少し短く、操作を塞がない長さ */
@@ -351,8 +368,9 @@ export function Button(
       type={(type as 'button' | 'submit') ?? 'button'}
       className={cls}
       style={mergeStyle(props)}
-      disabled={disabled}
+      aria-disabled={disabled || undefined}
       onClick={(e) => {
+        if (disabled) return;
         blinkButton(e.currentTarget);
         if (immediate) onClick?.(e);
         else run(() => onClick?.(e));
@@ -372,8 +390,8 @@ export function ButtonBase(props: CommonProps & { onClick?: () => void; disabled
       type="button"
       className={['tbtn', className ?? ''].join(' ')}
       style={mergeStyle(props)}
-      onClick={(e) => { blinkButton(e.currentTarget); onClick?.(); }}
-      disabled={disabled}
+      onClick={(e) => { if (disabled) return; blinkButton(e.currentTarget); onClick?.(); }}
+      aria-disabled={disabled || undefined}
       {...rest}
     >
       {children}
@@ -394,8 +412,9 @@ export function IconButton(
       type="button"
       className={['tbtn', 'ticon-btn', size === 'small' ? 'tbtn-small' : '', pressed ? 'tbtn-pressed' : '', className ?? ''].join(' ')}
       style={mergeStyle(props)}
-      disabled={disabled}
+      aria-disabled={disabled || undefined}
       onClick={(e) => {
+        if (disabled) return;
         blinkButton(e.currentTarget);
         if (transition) run(() => onClick?.(e));
         else onClick?.(e);
@@ -434,8 +453,8 @@ export function CardActionArea(
       type="button"
       className={['tcard-action', className ?? ''].join(' ')}
       style={mergeStyle(props)}
-      onClick={(e) => { blinkButton(e.currentTarget); onClick?.(); }}
-      disabled={disabled}
+      onClick={(e) => { if (disabled) return; blinkButton(e.currentTarget); onClick?.(); }}
+      aria-disabled={disabled || undefined}
       {...rest}
     >
       {children}
@@ -543,8 +562,8 @@ export function ToggleButton(
       type="button"
       aria-pressed={on}
       className={[on ? 'tbtn ttoggle-btn tbtn-selected' : 'tbtn ttoggle-btn', props.className ?? ''].join(' ')}
-      disabled={props.disabled}
-      onClick={() => props.onChange?.(!on)}
+      aria-disabled={props.disabled || undefined}
+      onClick={() => { if (!props.disabled) props.onChange?.(!on); }}
     >
       <span className="ttoggle-label">{props.label}</span>
       <span className="ttoggle-state">{on ? 'ON' : 'OFF'}</span>
@@ -597,8 +616,8 @@ export function AmountKeypad(
             type="button"
             className={['tbtn', 'tkey', k.cls ?? ''].join(' ')}
             aria-label={k.aria}
-            disabled={props.disabled}
-            onClick={k.act}
+            aria-disabled={props.disabled || undefined}
+            onClick={() => { if (!props.disabled) k.act(); }}
           >
             {k.text}
           </button>
@@ -827,8 +846,9 @@ export function Select(
               setDisabled ? '' : 'tbtn-set-blink',
               press.pressed && pressKey === 'set' ? 'tbtn-pressed' : '',
             ].join(' ')}
-            disabled={setDisabled}
+            aria-disabled={setDisabled || undefined}
             onClick={() => {
+              if (setDisabled) return;
               setPressKey('set');
               press.run(() => {
                 closeSelect();
@@ -852,12 +872,12 @@ export function Select(
     <button
       type="button"
       className={press.pressed ? 'tbtn tselect-btn tbtn-pressed' : 'tbtn tselect-btn'}
-      disabled={props.disabled}
-      onClick={() => press.run(() => {
+      aria-disabled={props.disabled || undefined}
+      onClick={() => { if (!props.disabled) press.run(() => {
         setPending(undefined);
         setPendingMulti([...multiValues]);
         setOpen(true);
-      })}
+      }); }}
     >
       <span>{closedLabel}</span>
       <span aria-hidden="true">▼</span>
@@ -1065,16 +1085,16 @@ export function PageNav(props: { pager: Pager }) {
       <button
         type="button"
         className="tbtn tpage-btn"
-        disabled={pager.page <= 0}
-        onClick={go(pager.prev)}
+        aria-disabled={pager.page <= 0 || undefined}
+        onClick={() => { if (pager.page > 0) go(pager.prev)(); }}
       >
         前画面
       </button>
       <button
         type="button"
         className="tbtn tpage-btn"
-        disabled={pager.page >= pager.pageCount - 1}
-        onClick={go(pager.next)}
+        aria-disabled={pager.page >= pager.pageCount - 1 || undefined}
+        onClick={() => { if (pager.page < pager.pageCount - 1) go(pager.next)(); }}
       >
         次画面
       </button>

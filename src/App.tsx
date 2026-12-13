@@ -125,27 +125,34 @@ const SCREEN_TITLES = {
   summary: '集計・精算',
 } as const;
 
-// ---- TIMS 風ビープ音（WebAudio 生成、素材なし） ----
+// ---- TIMSビープ音（WebAudio生成、素材なし） ----
+// exe Monitor.SinWave のIL確認済み仕様に合わせる:
+// 2900Hz、波形は amp*(sinθ+sin2θ)/2（基音＋等振幅の2倍音）、
+// 振幅 amp=2^12（音量既定2のとき。int16フルスケール比 4096/32767）、
+// 包絡なし（定振幅で即開始・即終了）、44100Hz生成。
+// タッチ音0.1秒、警告音0.2秒（exeでは警告は0.2秒無音を挟んでループ再生）。
 let audioCtx: AudioContext | null = null;
-function beep(freq = 2900, ms = 100, delayMs = 0) {
+function beep(ms = 100) {
   try {
     audioCtx ??= new AudioContext();
     if (audioCtx.state === 'suspended') void audioCtx.resume();
-    const t0 = audioCtx.currentTime + delayMs / 1000;
-    const osc = audioCtx.createOscillator();
+    const t0 = audioCtx.currentTime;
     const gain = audioCtx.createGain();
-    osc.type = 'sine';
-    osc.frequency.value = freq;
-    gain.gain.setValueAtTime(0.04, t0);
-    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + ms / 1000);
-    osc.connect(gain).connect(audioCtx.destination);
-    osc.start(t0);
-    osc.stop(t0 + ms / 1000 + 0.02);
+    // 基音・2倍音とも amp/2 = 4096/2/32767
+    gain.gain.value = 4096 / 2 / 32767;
+    gain.connect(audioCtx.destination);
+    for (const freq of [2900, 5800]) {
+      const osc = audioCtx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      osc.connect(gain);
+      osc.start(t0);
+      osc.stop(t0 + ms / 1000);
+    }
   } catch { /* 音が出せない環境では無視 */ }
 }
 function confirmBeep() {
-  // exeのalert音も2900Hzで長め（0.2）
-  beep(2900, 200);
+  beep(200);
 }
 
 
@@ -1965,8 +1972,17 @@ export default function App() {
       const el = e.target as HTMLElement | null;
       if (el?.closest('button, [role="button"]')) beep();
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat || (e.key !== 'Enter' && e.key !== ' ')) return;
+      const el = e.target as HTMLElement | null;
+      if (el?.closest('button, [role="button"]')) beep();
+    };
     document.addEventListener('pointerdown', onDown, true);
-    return () => document.removeEventListener('pointerdown', onDown, true);
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true);
+      document.removeEventListener('keydown', onKey, true);
+    };
   }, [soundOn]);
 
   // 短いタップでも凹みが最低160ms見えるように（操作は遅らせない）

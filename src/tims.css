@@ -44,13 +44,14 @@ input,select,textarea{font-family:var(--font);font-size:16px}
 .tbtn.tbtn-selected{background:var(--selected-bg);color:var(--selected-text)}
 /* exe TIMSButton.OnPaintはEnabledを描画条件に使わないため、無効時も通常面・白文字・
    通常ベベルのまま（押下だけ無効）。明るい灰色面にはしない。 */
-.tbtn:disabled{
+.tbtn[aria-disabled="true"]{
   background:var(--blue);color:#fff;cursor:default;
   border-top:2px solid #fff;border-left:2px solid #b7c2d4;
   border-bottom:2px solid #1e3c3c;border-right:2px solid #31556a;
   box-shadow:inset 1px 1px 0 #98a4b8,inset -1px -1px 0 #373f46;
 }
-.tbtn-error:disabled{background:#ff403c}
+.tbtn-error[aria-disabled="true"]{background:#ff403c}
+.tbtn.tbtn-selected[aria-disabled="true"]{background:var(--selected-bg);color:var(--selected-text)}
 .tbtn-error{
   background:#ff403c;
   border-top:2px solid #fff;border-left:2px solid #ffb3ab;
@@ -69,7 +70,7 @@ input,select,textarea{font-family:var(--font);font-size:16px}
 .tpaper{background:#000;border:1px solid var(--line);border-radius:0}
 .tcard{background:#000;border:1px solid var(--line);border-radius:0}
 .tcard-action{display:block;width:100%;text-align:left;background:none;border:0;padding:0;color:inherit;min-height:44px}
-.tcard-action:active{background:var(--panel-dark)}
+.tcard-action:active,.tcard-action.tbtn-pressed-hold{background:var(--panel-dark)}
 .tcard-content{padding:10px}
 .tlist{list-style:none;margin:0;padding:0;background:#000;color:#fff}
 .tlist-item{
