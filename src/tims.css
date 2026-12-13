@@ -664,6 +664,8 @@ table.tsummary-compact th,table.tsummary-compact td{height:22px;padding:0 6px}
 /* 表の直下（wrap内）の警告・注記は表と一体に見せる */
 .tsetting-table-wrap>.talert{border-top:1px solid var(--line);border-radius:0}
 .tsetting-note-error{color:var(--red)}
+.tsetting-note-warning{color:var(--yellow)}
+.tsetting-note-success{color:var(--green)}
 @media (min-width:900px){
   .tform-stack>.tsetting-table-wrap-wide{grid-column:1/-1}
 }

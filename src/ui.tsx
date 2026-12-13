@@ -499,6 +499,29 @@ export function ScreenNote(props: CommonProps) {
   );
 }
 
+/** 入力・選択画面の確定案内（全画面統一: 操作段直上の水色注記で
+ *  「※入力後、「保存」を押してください」形式。verbは選択後/入力後など） */
+export function ConfirmGuide(props: { action: string; verb?: string }) {
+  return (
+    <ScreenNote>
+      {props.verb ?? '入力後'}、「{props.action}」を押してください。
+    </ScreenNote>
+  );
+}
+
+/** 案内設定表の表内注記（表下部・点線区切り。表の行に付随する説明・
+ *  エラーは表内、画面全体の案内・警告は操作段直上のScreenNote/Alert） */
+export function TableNote(
+  props: { severity?: 'info' | 'error' | 'warning' | 'success'; children?: React.ReactNode },
+) {
+  const sev = props.severity ?? 'info';
+  return (
+    <div className={sev === 'info' ? 'tsetting-note' : `tsetting-note tsetting-note-${sev}`}>
+      {props.children}
+    </div>
+  );
+}
+
 export function Divider(props: CommonProps) {
   const { sx, style, className, ...rest } = props;
   return <hr className={['tdivider', className ?? ''].join(' ')} style={mergeStyle(props)} {...rest} />;
@@ -816,6 +839,7 @@ export function SettingScreen(
         {props.children}
       </div>
       {props.note && <ScreenNote>{props.note}</ScreenNote>}
+      <ConfirmGuide action="設定" />
       <div className="toperation-row">
         <button
           type="button"
@@ -972,6 +996,7 @@ export function Select(
           </div>
         </div>
         {props.note && <ScreenNote>{props.note}</ScreenNote>}
+        <ConfirmGuide verb="選択後" action="設定" />
         <div className="toperation-row">
           <button
             type="button"
@@ -1108,6 +1133,7 @@ export function PriceField(
         <div className="tprice-keypad-body">
           <AmountKeypad label={props.label} value={pending} onChange={setPending} />
         </div>
+        <ConfirmGuide action="設定" />
         <div className="toperation-row">
           <button
             type="button"

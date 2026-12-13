@@ -202,6 +202,21 @@ export interface SettlementProgress {
  * 金種差額で多く渡した分は配分残高が負（渡し過ぎ）として残り、
  * 少なく渡した分は未払いとして残る（調整で勝手に消さない）。
  */
+/** レジ金不足判定（赤帯「レジ金不足　予備金を投入してください」）:
+ * 総額3,000円未満、または釣り銭用小額金種（500円以下）合計1,000円未満。
+ * データ未読込時と精算完了後（レジ金0・配分0）は出さない。
+ * 2000円札は小額金種に含めない。マイナス枚数は0として数える。 */
+export function isLowCash(
+  agg: Pick<Aggregate, 'drawer' | 'drawerTotal'>,
+  loaded: boolean,
+  complete: boolean,
+): boolean {
+  if (!loaded || complete) return false;
+  const smallCash = [500, 100, 50, 10, 5, 1].reduce(
+    (sum, d) => sum + d * Math.max(0, agg.drawer[String(d)] || 0), 0);
+  return agg.drawerTotal < 3000 || smallCash < 1000;
+}
+
 export function settlementProgress(agg: Aggregate): SettlementProgress {
   let unpaidTotal = 0;
   let overpaidTotal = 0;

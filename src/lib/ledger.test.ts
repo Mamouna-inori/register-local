@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   aggregate, allocateSetPrice, buildSaleLine, canAddToCart,
-  orderUsersSelfFirst, remainingStock, settlementProgress, userItemSales,
+  isLowCash, orderUsersSelfFirst, remainingStock, settlementProgress, userItemSales,
 } from './ledger';
 import { Item, LedgerEntry, normalizeItem } from './types';
 
@@ -653,5 +653,34 @@ describe('複数受取人（均等按分）', () => {
       { recipient: 'まもうな', amount: 251 },
       { recipient: 'Azusa', amount: 250 },
     ]);
+  });
+});
+
+describe('isLowCash（レジ金不足判定）', () => {
+  const aggOf = (counts: Record<string, number>) =>
+    aggregate([entry({ id: 'r', type: 'reserve', target: 'まもうな', counts })], users);
+  it('総額3,000円未満で不足', () => {
+    expect(isLowCash(aggOf({ '1000': 2, '500': 1, '100': 4 }), true, false)).toBe(true);
+  });
+  it('総額が足りても小額金種（500円以下）合計1,000円未満で不足', () => {
+    // 16,666円でも小額は666円（実機報告のケース）
+    const agg = aggOf({ '10000': 1, '5000': 1, '1000': 1, '500': 1, '100': 1, '50': 1, '10': 1, '5': 1, '1': 1 });
+    expect(agg.drawerTotal).toBe(16666);
+    expect(isLowCash(agg, true, false)).toBe(true);
+  });
+  it('2000円札は小額金種に数えない', () => {
+    expect(isLowCash(aggOf({ '2000': 2, '500': 1 }), true, false)).toBe(true);
+    expect(isLowCash(aggOf({ '2000': 2, '500': 2 }), true, false)).toBe(false);
+  });
+  it('境界: 総額3,000円ちょうど・小額1,000円ちょうどは不足でない', () => {
+    expect(isLowCash(aggOf({ '1000': 2, '500': 2 }), true, false)).toBe(false);
+  });
+  it('未読込・精算完了後は出さない', () => {
+    const agg = aggOf({ '100': 1 });
+    expect(isLowCash(agg, false, false)).toBe(false);
+    expect(isLowCash(agg, true, true)).toBe(false);
+  });
+  it('記録なし（レジ金0）は不足', () => {
+    expect(isLowCash(aggregate([], users), true, false)).toBe(true);
   });
 });

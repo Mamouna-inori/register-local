@@ -4,7 +4,7 @@ import {
   CardContent, CircularProgress, Divider, EditIcon, FormControl,
   Grid, IconButton, InputLabel, List, ListItem, ListItemText, ToggleButton,
   DownloadIcon, MenuItem, Paper, PersonAddIcon, RemoveIcon,
-  DateSettingField, PageNav, ScanTransition, ScreenNote, Select, SettingRow, SettingScreen,
+  ConfirmGuide, DateSettingField, PageNav, ScanTransition, ScreenNote, Select, SettingRow, SettingScreen, TableNote,
   TextSettingField,
   Stack, TextField,
   installPressHold, isSelectScreenOpen, triggerScanTransition, usePager,
@@ -32,7 +32,7 @@ import {
 import { makeChange, settleAllocation } from './lib/money';
 import {
   Aggregate, aggregate, buildSaleLine, canAddToCart, ledgerToCsv,
-  orderUsersSelfFirst, remainingStock, settlementProgress, userItemSales,
+  orderUsersSelfFirst, remainingStock, isLowCash, settlementProgress, userItemSales,
 } from './lib/ledger';
 import {
   addMode,
@@ -259,6 +259,7 @@ function FullScreen(props: {
         <ScreenBody>
           <Typography>入力途中の内容があります。破棄して戻りますか？</Typography>
         </ScreenBody>
+        <ScreenNote>入力に戻る場合は「入力に戻る」を押してください。</ScreenNote>
         <ScreenActions>
           <Button onClick={() => setConfirmDiscard(false)}>入力に戻る</Button>
           <Button color="error" variant="contained" className="tbtn-set-blink" onClick={close}>破棄して戻る</Button>
@@ -607,13 +608,14 @@ function ModeAddScreen(props: {
             />
           </div>
           {error !== '' && (
-            <div className="tsetting-note tsetting-note-error">※{error}</div>
+            <TableNote severity="error">※{error}</TableNote>
           )}
-          <div className="tsetting-note">
+          <TableNote>
             ※追加したモードはユーザー0人から始まります。イベント・頒布物・台帳はモードごとに独立し、他モードとの受け渡しもできます。
-          </div>
+          </TableNote>
         </div>
       </ScreenBody>
+      <ConfirmGuide action="追加" />
       <ScreenActions>
         <Button onClick={props.onClose}>キャンセル</Button>
         <Button
@@ -682,6 +684,7 @@ function UserNameScreen(props: {
               label="所属モード"
               ariaLabel="所属モード（右のボタンで複数選択可・最低1つ）"
               rawValue
+              disabled
               value={
                 <span className="tsetting-modes">
                   {getModes().map((def) => { const m = def.id; return (
@@ -702,21 +705,22 @@ function UserNameScreen(props: {
             />
           </div>
           {modes.length === 0 && (
-            <div className="tsetting-note tsetting-note-error">
+            <TableNote severity="error">
               ※所属モードを1つ以上選択してください
-            </div>
+            </TableNote>
           )}
           {error !== '' && (
-            <div className="tsetting-note tsetting-note-error">※{error}</div>
+            <TableNote severity="error">※{error}</TableNote>
           )}
           {props.excludeName && (
-            <div className="tsetting-note">
+            <TableNote>
               ※名前を変更すると、過去の頒布物・台帳内の「{props.excludeName}」の記録も新しい名前に書き換わります。
               所属から外したモードでも、過去の記録と集計は残ります。
-            </div>
+            </TableNote>
           )}
         </div>
       </ScreenBody>
+      <ConfirmGuide action="保存" />
       <ScreenActions>
         <Button onClick={props.onClose} disabled={saving}>キャンセル</Button>
         <Button variant="contained" className={valid && !saving ? 'tbtn-set-blink' : undefined} onClick={() => void save()} disabled={!valid || saving}>
@@ -789,7 +793,7 @@ function UserManageScreen(props: {
           <PageNav pager={pager} />
           <Box sx={{ flex: 1 }} />
           <Button onClick={props.onClose}>戻る</Button>
-          <Button startIcon={<PersonAddIcon />} onClick={() => setEditing('new')}>
+          <Button startIcon={<PersonAddIcon />} className={props.users.length === 0 ? 'tbtn-set-blink' : undefined} onClick={() => setEditing('new')}>
             ユーザー追加
           </Button>
         </ScreenActions>
@@ -942,11 +946,7 @@ function CheckoutScreen(props: {
                 </tbody>
               </table>
             </div>
-            {receivedTotal < props.total ? (
-              <Alert severity="warning">
-                受け取り合計 {yen(receivedTotal)} ／ あと {yen(props.total - receivedTotal)} 足りません
-              </Alert>
-            ) : (
+            {receivedTotal < props.total ? null : (
               <Typography variant="h6">
                 受け取り合計 {yen(receivedTotal)} ／ お釣り {yen(changeDue)}
                 {changeDue === 0 ? '（ちょうど）' : ''}
@@ -954,9 +954,6 @@ function CheckoutScreen(props: {
             )}
             {receivedTotal >= props.total && suggestion === null && (
               <>
-                <Alert severity="error">
-                  レジ内の金種ではお釣りをちょうど作れません。実際に渡す金種を手動で指定してください（差額は調整として記録されます）。
-                </Alert>
                 <ToggleButton
                   checked={manualChange}
                   label="実際に渡す金種を手動で指定"
@@ -977,7 +974,6 @@ function CheckoutScreen(props: {
                     />
                   </div>
                 )}
-                {overCounts && <Alert severity="error">レジ内にない金種が含まれています</Alert>}
               </>
             )}
           </div>
@@ -990,6 +986,7 @@ function CheckoutScreen(props: {
           </div>
         </div>
       </ScreenBody>
+      <ConfirmGuide action="会計を確定" />
       {receivedTotal >= props.total && suggestion !== null && (
         <ScreenNote>確定後にお渡しする金種を表示します。</ScreenNote>
       )}
@@ -998,6 +995,17 @@ function CheckoutScreen(props: {
           本来のお釣りとの差額 {yen(diff)} は、{props.actor} の調整として記録されます。
         </ScreenNote>
       )}
+      {receivedTotal < props.total && (
+        <Alert severity="warning">
+          受け取り合計 {yen(receivedTotal)} ／ あと {yen(props.total - receivedTotal)} 足りません
+        </Alert>
+      )}
+      {receivedTotal >= props.total && suggestion === null && (
+        <Alert severity="error">
+          レジ内の金種ではお釣りをちょうど作れません。実際に渡す金種を手動で指定してください（差額は調整として記録されます）。
+        </Alert>
+      )}
+      {overCounts && <Alert severity="error">レジ内にない金種が含まれています</Alert>}
       <ScreenActions>
         <Button onClick={props.onClose}>戻る</Button>
         <Button variant="contained" className={canConfirm ? 'tbtn-set-blink' : undefined} disabled={!canConfirm} onClick={confirm}>
@@ -1084,9 +1092,8 @@ function ChangeScreen(props: {
                 onChange={setActual}
                 maxCounts={result.available}
               />
-              {overCounts && <Alert severity="error">レジ内にない金種が含まれています</Alert>}
               <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap sx={{ justifyContent: 'flex-end' }}>
-                <Button variant="contained" disabled={!canCorrect} onClick={correct}>
+                <Button variant="contained" className={canCorrect ? 'tbtn-set-blink' : undefined} disabled={!canCorrect} onClick={correct}>
                   差額を調整として記録
                 </Button>
               </Stack>
@@ -1094,11 +1101,15 @@ function ChangeScreen(props: {
           )}
         </Stack>
       </ScreenBody>
+      {manual
+        ? <ConfirmGuide action="差額を調整として記録" />
+        : <ConfirmGuide verb="お釣りをお渡し後" action="次へ" />}
       {manual && denomDiffers && !overCounts && (
         <ScreenNote>
           本来のお釣りとの差額 {yen(result.changeDue - actualTotal)} は、{result.actor} の調整として記録されます。
         </ScreenNote>
       )}
+      {overCounts && <Alert severity="error">レジ内にない金種が含まれています</Alert>}
       <ScreenActions>
         <Button variant="contained" className="tbtn-set-blink" onClick={props.onClose}>
           次へ
@@ -1138,6 +1149,7 @@ function ReserveScreen(props: {
           <CountsEditor label="入れる金種" value={counts} onChange={setCounts} />
         </Stack>
       </ScreenBody>
+      <ConfirmGuide action={`${yen(total)} を追加`} />
       <ScreenActions>
         <Button onClick={props.onClose}>キャンセル</Button>
         <Button
@@ -1229,18 +1241,6 @@ function WithdrawScreen(props: {
                 value={note} onChange={setNote}
               />
             </div>
-            {props.settlement && amount !== allocation && (
-              <Alert severity="warning">
-                配分残高 {yen(allocation)} に対して {yen(amount)} を渡します。
-                差額 {yen(Math.abs(amount - allocation))} は
-                {amount < allocation
-                  ? '未払いの配分残高として残ります（後で追加で渡せます）。'
-                  : '渡し過ぎとして配分残高に残ります（後渡しで調整してください）。'}
-              </Alert>
-            )}
-            {!props.settlement && amount > withdrawable && (
-              <Alert severity="error">出金可能額を超えています</Alert>
-            )}
           </div>
           <AmountKeypad
             label={props.settlement ? '渡す額' : '出金額'}
@@ -1253,27 +1253,42 @@ function WithdrawScreen(props: {
           <Typography variant="subtitle2">
             渡す金種の調整（{props.settlement ? '渡す額' : '出金額'} {yen(amount)}）
           </Typography>
-          {suggestion === null && actualTotal !== amount && (
-            <Alert severity="error">レジ内の金種ではちょうど作れません。金種を調整してください。</Alert>
-          )}
           <CountsEditor
             label={props.settlement ? '渡す金種（精算の提案が入っています）' : '出す金種（提案が入っています）'}
             value={counts}
             onChange={setCounts}
             maxCounts={props.drawer}
           />
-          {actualTotal !== amount && (
-            <Alert severity="warning">金種の合計（{yen(actualTotal)}）が出金額（{yen(amount)}）と一致していません</Alert>
-          )}
-          {overCounts && <Alert severity="error">レジ内にない金種が含まれています</Alert>}
             </>
           )}
         </Stack>
       </ScreenBody>
+      {step === 1
+        ? <ConfirmGuide action="次へ" />
+        : <ConfirmGuide action={props.settlement ? `${yen(amount)} の支払いを記録` : `${yen(amount)} を出金`} />}
       <ScreenNote>
         {target} の{props.settlement ? '配分残高' : '出金可能額（準備金＋売上−出金済み＋調整＋モード間受入−送出）'}:{' '}
         <b>{yen(props.settlement ? allocation : withdrawable)}</b>
       </ScreenNote>
+      {step === 1 && props.settlement && amount !== allocation && (
+        <Alert severity="warning">
+          配分残高 {yen(allocation)} に対して {yen(amount)} を渡します。
+          差額 {yen(Math.abs(amount - allocation))} は
+          {amount < allocation
+            ? '未払いの配分残高として残ります（後で追加で渡せます）。'
+            : '渡し過ぎとして配分残高に残ります（後渡しで調整してください）。'}
+        </Alert>
+      )}
+      {step === 1 && !props.settlement && amount > withdrawable && (
+        <Alert severity="error">出金可能額を超えています</Alert>
+      )}
+      {step === 2 && suggestion === null && actualTotal !== amount && (
+        <Alert severity="error">レジ内の金種ではちょうど作れません。金種を調整してください。</Alert>
+      )}
+      {step === 2 && actualTotal !== amount && (
+        <Alert severity="warning">金種の合計（{yen(actualTotal)}）が出金額（{yen(amount)}）と一致していません</Alert>
+      )}
+      {step === 2 && overCounts && <Alert severity="error">レジ内にない金種が含まれています</Alert>}
       <ScreenActions>
         {step === 1 ? (
           <>
@@ -1394,22 +1409,25 @@ function AdjustScreen(props: {
           <Typography variant="subtitle2">
             対象の金種の調整（調整額 {yen(amount)}）
           </Typography>
-          {amount !== total && (
-            <Alert severity="error">
-              レジ内の金種では {yen(amount)} をちょうど作れません。実際に動く金種を指定してください。
-            </Alert>
-          )}
           <CountsEditor
             label="対象の金種（提案が入っています）"
             value={counts}
             onChange={setCounts}
             maxCounts={sign < 0 ? props.drawer : undefined}
           />
-          {overCounts && <Alert severity="error">レジ内にない金種が含まれています</Alert>}
             </>
           )}
         </Stack>
       </ScreenBody>
+      {step === 1
+        ? <ConfirmGuide action="次へ" />
+        : <ConfirmGuide action={`調整を記録（${yen(sign * total)}）`} />}
+      {step === 2 && amount !== total && (
+        <Alert severity="error">
+          レジ内の金種では {yen(amount)} をちょうど作れません。実際に動く金種を指定してください。
+        </Alert>
+      )}
+      {step === 2 && overCounts && <Alert severity="error">レジ内にない金種が含まれています</Alert>}
       <ScreenActions>
         {step === 1 ? (
           <>
@@ -1546,12 +1564,7 @@ function TransferScreen(props: {
                 <MenuItem key={c.mode} value={c.mode}>{modeLabel(c.mode)}</MenuItem>
               ))}
               </Select>
-          {counterpartEvents.length === 0 ? (
-            <Alert severity="error">
-              {modeLabel(toMode)}にイベントがまだありません。先にそのモードで
-              イベントを作成してください（受け入れ先が無いため記録できません）。
-            </Alert>
-          ) : (
+          {counterpartEvents.length === 0 ? null : (
               <Select
                 settingLabel="受け入れ先" separator title="受け入れ先選択"
                 code="C07BF"
@@ -1573,23 +1586,6 @@ function TransferScreen(props: {
             disabled={!!props.settlement}
             code="C07BF"
           />
-          {props.settlement && amount !== allocation && (
-            <Alert severity="warning">
-              配分残高 {yen(allocation)} に対して {yen(amount)} を渡します。
-              差額 {yen(Math.abs(amount - allocation))} は
-              {amount < allocation
-                ? '未払いの配分残高としてこのモードに残ります（後で追加で渡せます）。'
-                : '渡し過ぎとして配分残高に残ります（後渡しで調整してください）。'}
-            </Alert>
-          )}
-          <AmountKeypad
-            label="受け渡し額"
-            value={amount}
-            onChange={setAmount}
-          />
-          {!props.settlement && amount > withdrawable && (
-            <Alert severity="error">出金可能額を超えています</Alert>
-          )}
               <TextSettingField
                 label="メモ" code="C07BF" title="メモ設定" fieldLabel="メモ（任意）"
                 emptyText="（なし）" allowEmpty separator
@@ -1597,29 +1593,30 @@ function TransferScreen(props: {
               />
             </div>
           </div>
+          <AmountKeypad
+            label="受け渡し額"
+            value={amount}
+            onChange={setAmount}
+          />
             </>
           ) : (
             <>
           <Typography variant="subtitle2">
             渡す金種の調整（受け渡し額 {yen(amount)}）
           </Typography>
-          {suggestion === null && actualTotal !== amount && (
-            <Alert severity="error">レジ内の金種ではちょうど作れません。金種を調整してください。</Alert>
-          )}
           <CountsEditor
             label={props.settlement ? '渡す金種（精算の提案が入っています）' : '渡す金種（提案が入っています）'}
             value={counts}
             onChange={setCounts}
             maxCounts={props.drawer}
           />
-          {actualTotal !== amount && (
-            <Alert severity="warning">金種の合計（{yen(actualTotal)}）が受け渡し額（{yen(amount)}）と一致していません</Alert>
-          )}
-          {overCounts && <Alert severity="error">レジ内にない金種が含まれています</Alert>}
             </>
           )}
         </Stack>
       </ScreenBody>
+      {step === 1
+        ? <ConfirmGuide action="次へ" />
+        : <ConfirmGuide action={`${yen(amount)} を受け渡す`} />}
       <ScreenNote>
         相手モードのイベントへ現金を渡し、両モードにペアで記録します。
       </ScreenNote>
@@ -1627,6 +1624,30 @@ function TransferScreen(props: {
         {target} のこのイベントでの{props.settlement ? '配分残高' : '出金可能額（準備金＋売上−出金＋調整＋受入−送出）'}:{' '}
         <b>{yen(props.settlement ? allocation : withdrawable)}</b>
       </ScreenNote>
+      {step === 1 && counterpartEvents.length === 0 && (
+        <Alert severity="error">
+          相手モードにイベントがまだありません。先にそのモードでイベントを作成してください（受け入れ先が無いため記録できません）。
+        </Alert>
+      )}
+      {step === 1 && props.settlement && amount !== allocation && (
+        <Alert severity="warning">
+          配分残高 {yen(allocation)} に対して {yen(amount)} を渡します。
+          差額 {yen(Math.abs(amount - allocation))} は
+          {amount < allocation
+            ? '未払いの配分残高としてこのモードに残ります（後で追加で渡せます）。'
+            : '渡し過ぎとして配分残高に残ります（後渡しで調整してください）。'}
+        </Alert>
+      )}
+      {step === 1 && !props.settlement && amount > withdrawable && (
+        <Alert severity="error">出金可能額を超えています</Alert>
+      )}
+      {step === 2 && suggestion === null && actualTotal !== amount && (
+        <Alert severity="error">レジ内の金種ではちょうど作れません。金種を調整してください。</Alert>
+      )}
+      {step === 2 && actualTotal !== amount && (
+        <Alert severity="warning">金種の合計（{yen(actualTotal)}）が受け渡し額（{yen(amount)}）と一致していません</Alert>
+      )}
+      {step === 2 && overCounts && <Alert severity="error">レジ内にない金種が含まれています</Alert>}
       <ScreenActions>
         {step === 1 ? (
           <>
@@ -1870,14 +1891,15 @@ function ItemScreen(props: {
           />
         </div>
         {isSet ? (
-          <div className="tsetting-note">
+          <TableNote>
             ※セット在庫は構成品の残在庫から算出し、販売で構成品在庫が減ります。売上は構成品価格比で各受取人へ按分され、受取人は構成品価格が全て0円の場合に使われます。
-          </div>
+          </TableNote>
         ) : props.initial ? (
-          <div className="tsetting-note">※価格・受取人の変更は過去の売上には遡及しません。</div>
+          <TableNote>※価格・受取人の変更は過去の売上には遡及しません。</TableNote>
         ) : null}
         </div>
       </ScreenBody>
+      <ConfirmGuide action="保存" />
       <ScreenActions>
         <Button onClick={props.onClose}>キャンセル</Button>
         <Button
@@ -2065,18 +2087,19 @@ function EventScreen(props: {
             )}
           </div>
           {props.sharedCatalog ? (
-            <div className="tsetting-note">
+            <TableNote>
               ※頒布物一覧は統括部と関西支部で共通（共有カタログ）のため、
               イベント作成時のコピーは不要です。在庫の残数はこのイベントの
               売上から別々に計算されます。
-            </div>
+            </TableNote>
           ) : copyFrom ? (
-            <div className="tsetting-note">
+            <TableNote>
               ※{copyLoading ? '頒布物を読み込み中…' : `${copyCount}件の頒布物をコピーします（在庫数は登録値のまま）。`}
-            </div>
+            </TableNote>
           ) : null}
         </div>
       </ScreenBody>
+      <ConfirmGuide action="作成" />
       <ScreenActions>
         <Button onClick={props.onClose}>キャンセル</Button>
         <Button
@@ -2502,12 +2525,7 @@ export default function App() {
   const progress = settlementProgress(agg);
   // エラー風表示（exe案内データ未設定エラー様式: 赤帯・白文字）
   const noItems = eventData.loaded && eventData.items.filter((i) => !i.archived).length === 0;
-  const smallCash = [500, 100, 50, 10, 5, 1].reduce(
-    (sum, d) => sum + d * Math.max(0, agg.drawer[String(d)] || 0), 0);
-  // 底をつきそう: 総額3,000円未満、または釣り銭用小額金種（500円以下）合計1,000円未満。
-  // 精算完了後（レジ金0・配分0）は出さない。
-  const lowCash = eventData.loaded && !progress.complete &&
-    (agg.drawerTotal < 3000 || smallCash < 1000);
+  const lowCash = isLowCash(agg, eventData.loaded, progress.complete);
 
   // ---------- セットアップ画面 ----------
   const renderSetup = () => (
@@ -2637,6 +2655,7 @@ export default function App() {
           )}
         </>
       )}
+      <ConfirmGuide verb="選択後" action="次へ" />
     </Box>
   );
 
@@ -2650,7 +2669,7 @@ export default function App() {
       </Box>
       {cartLines.length === 0 ? (
         <>
-          <ScreenNote sx={{ px: 0 }}>頒布物をタップして追加</ScreenNote>
+          <ScreenNote>頒布物をタップしてカートに追加してください。</ScreenNote>
           <Box className="tcart-actions" sx={{ mt: 'auto' }}>
             <Button variant="contained" disabled>会計へ</Button>
           </Box>
@@ -2797,7 +2816,7 @@ export default function App() {
 
   // 最下部黒帯（exe BottomPanel 800x101: 左ボタン90x65、中央表示域286x20×3行、
   // 右に音量・明るさ36x72）。ここはボタン2個＋エラー表示＋音/明るさのみ。
-  const stateError = !notice && setupComplete
+  const stateError = !notice && mode && currentEvent
     ? noItems
       ? '頒布物未登録　頒布物画面から登録してください'
       : lowCash
@@ -3075,6 +3094,9 @@ export default function App() {
             </List>
             </Box>
             </Paper>
+            {noItems && (
+              <Alert severity="error">頒布物未登録　頒布物を登録してください</Alert>
+            )}
             <Box className="toperation-row">
               <PageNav pager={itemsPager} />
               <Box sx={{ flex: 1 }} />
@@ -3415,7 +3437,7 @@ export default function App() {
                     </tbody>
                   </table>
                 </div>
-                <ScreenNote sx={{ px: 0, mt: 0.5 }}>
+                <ScreenNote>
                   あとで受け取る分は、受け渡し元のイベントで「他モードへ受け渡し」を
                   記録するとこちらの配分に移ります。
                 </ScreenNote>
@@ -3572,6 +3594,7 @@ export default function App() {
         {(cancelTarget.type === 'transfer-out' || cancelTarget.type === 'transfer-in') &&
           ' モード間受け渡しのため、相手モードのペア記録も同時に取り消されます。'}
       </ScreenNote>
+      <ConfirmGuide verb="内容を確認後" action="取り消す" />
       <ScreenActions>
         <Button onClick={() => setCancelTarget(null)}>やめる</Button>
         <Button
