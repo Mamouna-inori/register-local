@@ -1010,22 +1010,32 @@ table.tsummary-compact th,table.tsummary-compact td{height:24px;padding:1px 6px;
 /* 金種表の枚数列は入力・提案・レジ金とも右寄せに統一（操作列は中央のまま） */
 .tdenom-count{text-align:right}
 .tcounts-table th.col-count-ctrl{text-align:center}
-/* 編集ボタンは横書き固定。ユーザー選択はレジ商品ボタン（タブレット104px/
-   PC116px・名前上段・価格下段右寄せ）と同様の縦並べ: 名前ボタン上段＋
-   編集ボタン下段右寄せの通常フローとし、絶対配置で名前へ重ねない。
-   ゲスト/ユーザー追加も同じ高さ・上寄せで格子の行高を揃える */
+/* 編集ボタンは横書き固定。ユーザー選択はレジ商品ボタンと同様の様式:
+   スマホは1列56pxで名前左・編集ボタン右（レジの名前左・価格右）、
+   タブレットは3列104px/PC116pxで名前上段・編集ボタン下段右寄せ
+   （レジの名前上段・価格下段右寄せ）。通常フローで名前へ重ねない。
+   ゲスト/ユーザー追加も同じ高さで、名前のみ左寄せ・上下中央 */
 .tedit-btn{width:52px;min-width:52px;height:40px;min-height:40px;padding:2px 4px;
   white-space:nowrap;flex-shrink:0}
 .tuser-edit-btn{width:52px;min-width:52px}
-.tuser-cell{display:flex;flex-direction:column;gap:4px;height:104px;min-width:0}
-.tuser-cell .tchoice-btn{flex:1;height:auto;min-height:0;align-items:flex-start;
-  justify-content:flex-start;text-align:left;padding:8px 10px}
-.tuser-cell>span{align-self:flex-end;display:flex}
-.tuser-cell .tuser-edit-btn{align-self:flex-end}
+.tuser-cell{display:flex;flex-direction:row;align-items:center;gap:8px;
+  height:56px;min-width:0}
+.tuser-cell .tchoice-btn{flex:1;height:56px;min-height:56px;
+  align-items:flex-start;justify-content:center;text-align:left;
+  padding:8px 10px}
+.tuser-cell>span{display:flex;flex-shrink:0}
 .tuser-name{max-width:100%;white-space:normal;overflow-wrap:anywhere;line-height:1.25;
   display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-.tchoice-btn.tuser-choice-btn{height:104px;align-items:flex-start;
-  justify-content:flex-start;text-align:left;padding:8px 10px}
+.tchoice-btn.tuser-choice-btn{height:56px;align-items:flex-start;
+  justify-content:center;text-align:left;padding:8px 10px}
+@media (min-width:600px){
+  .tuser-cell{flex-direction:column;align-items:stretch;gap:4px;height:104px}
+  .tuser-cell .tchoice-btn{flex:1;height:auto;min-height:0;
+    justify-content:flex-start}
+  .tuser-cell>span{align-self:flex-end}
+  .tuser-cell .tuser-edit-btn{align-self:flex-end}
+  .tchoice-btn.tuser-choice-btn{height:104px}
+}
 @media (min-width:900px){
   .tuser-cell{height:116px}
   .tchoice-btn.tuser-choice-btn{height:116px}

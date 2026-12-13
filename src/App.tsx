@@ -3620,7 +3620,7 @@ export default function App() {
       : Math.min(260, Math.max(180, window.innerHeight * 0.36)) + 8),
     { columns: (w) => (w < 600 ? 1 : 3), reservedHeight: 56 }); // 格子直下の注記+確定案内分
   const setupUserPager = usePager(usersState.users.length + 2, // ユーザー＋ゲスト＋ユーザー追加
-    (w) => (w >= 900 ? 124 : 112), { columns: (w) => (w < 600 ? 2 : 3), reservedHeight: 56 }); // ユーザーセル104/116px+格子間隔8、注記+確定案内分
+    (w) => (w < 600 ? 64 : w >= 900 ? 124 : 112), { columns: (w) => (w < 600 ? 1 : 3), reservedHeight: 56 }); // レジ商品ボタン同様: スマホ1列56px/タブレット104px/PC116px+格子間隔8、注記+確定案内分
   const setupEventPager = usePager(
     eventsState.events.filter((e) => !e.archived).length,
     (w) => (w >= 900 ? 96 : 68),
@@ -3936,7 +3936,7 @@ export default function App() {
             {usersState.users.slice(setupUserPager.start, setupUserPager.end).map((u) => {
               const selected = u.name === pendingUser;
               return (
-                <Grid key={u.id} size={{ xs: 6, sm: 4 }}>
+                <Grid key={u.id} size={{ xs: 12, sm: 4 }}>
                   <Box className="tuser-cell">
                     <Button
                       className={`${selected ? 'tchoice-btn tbtn-immediate tbtn-selected' : 'tchoice-btn tbtn-immediate'}${guestOnlyChild ? ' tguest-hidden' : ''}`}
@@ -3963,19 +3963,18 @@ export default function App() {
               );
             })}
             {setupUserPager.end > usersState.users.length && (
-            <Grid size={{ xs: 6, sm: 4 }}>
+            <Grid size={{ xs: 12, sm: 4 }}>
               <Button
                 className={pendingUser === GUEST_NAME ? 'tchoice-btn tuser-choice-btn tbtn-immediate tbtn-selected' : 'tchoice-btn tuser-choice-btn tbtn-immediate'}
                 aria-pressed={pendingUser === GUEST_NAME}
                 onClick={() => setPendingUser(pendingUser === GUEST_NAME ? null : GUEST_NAME)}
               >
                 <span>{GUEST_NAME}</span>
-                <span className="tchoice-sub">機能制限あり</span>
               </Button>
             </Grid>
             )}
             {setupUserPager.end > usersState.users.length + 1 && (
-            <Grid size={{ xs: 6, sm: 4 }}>
+            <Grid size={{ xs: 12, sm: 4 }}>
               <Button
                 className={`${usersState.users.length === 0 && !isGuest && !guestOnlyChild
                   ? 'tchoice-btn tuser-choice-btn tbtn-set-blink'
