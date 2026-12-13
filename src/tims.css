@@ -781,7 +781,6 @@ table.tsummary-compact th,table.tsummary-compact td{height:22px;padding:0 6px}
 /* 数量設定の上限警告用に高さを常時予約（出現でテンキーがずれない） */
 .tqty-alert-slot{flex-shrink:0;min-height:36px;display:flex;flex-direction:column;justify-content:flex-end}
 .tchange-head{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.2;min-height:40px}
-.tchange-summary{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;height:20px;line-height:20px}
 @media (max-width:599px){.tchange-head{font-size:28px;min-height:34px}}
 .tsummary-overall{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tsummary-transfer-row{line-height:24px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -852,7 +851,6 @@ table.tsummary-compact th,table.tsummary-compact td{height:22px;padding:0 6px}
   .tqty-alert-slot{min-height:32px}
   .tchange-table th,.tchange-table td{height:23px}
   .tchange-head{min-height:30px;font-size:26px}
-  .tchange-summary{height:18px;line-height:18px}
   .ttoggle-btn{min-height:34px}
   /* お釣り実渡し入力の見出しはトグル文言と重複するので省く */
   .tchange-layout .tcounts-editor>div:first-child{display:none}
@@ -927,8 +925,8 @@ table.tsummary-compact th,table.tsummary-compact td{height:22px;padding:0 6px}
    お釣り大表示はexe様式へ: 緑195自体はタイトル・列車番号の色だが、
    地色に緑の大文字だけを置く前例はexeに無く、大きな値は黒地表示域
    （上部帯の速度表示・blackPanel）＋色文字、拡大はZoom(2,2)級まで。
-   よって黒地表示域＋白ラベル＋緑金額（28px）＋白灰の内訳行にした。
-   縦は内訳行を表示域へ統合・編集見出し省略・注記2行分を予約し、
+   よって黒地表示域＋白ラベル＋緑金額（28px）にした（内訳行は2026-12-13に廃止、お釣り額のみ）。
+   縦は編集見出し省略・注記2行分を予約し、
    表の行は下限20pxまで縮んで合計行まで収まる。 */
 .tcount-stock{font-size:12px;color:var(--text-dim);margin-left:2px;white-space:nowrap}
 .tcounts-editor .ttable-wrap,.tchange-layout .ttable-wrap{overflow-x:hidden}
@@ -936,7 +934,6 @@ table.tsummary-compact th,table.tsummary-compact td{height:22px;padding:0 6px}
 .tchange-head{display:flex;align-items:baseline;gap:10px;white-space:nowrap;overflow:hidden;line-height:1.15;min-height:32px}
 .tchange-head-label{color:#fff;font-size:16px}
 .tchange-head-amount{font-family:var(--font-dot);font-size:28px;color:var(--green);font-variant-numeric:tabular-nums}
-.tchange-summary{color:var(--text-dim);font-size:14px;height:18px;line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tchange-layout{gap:6px!important}
 .tchange-layout .tcounts-editor>div:first-child{display:none}
 .tchange-layout>.ttable-wrap{flex:1;min-height:0;display:flex}
@@ -961,3 +958,6 @@ table.tsummary-compact th,table.tsummary-compact td{height:22px;padding:0 6px}
   .tchange-head-amount{font-size:32px}
   .tchange-msg-slot{min-height:64px}
 }
+
+/* お釣り提案表: 全10金種を0枚含め表示（2026-12-13）。0枚行は灰色文字で区別 */
+.tchange-table tr.tdenom-zero td{color:var(--text-dim)}

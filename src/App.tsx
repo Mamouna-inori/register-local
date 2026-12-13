@@ -521,15 +521,15 @@ function CountsEditor(props: {
 
 function DenomChips({ counts, large }: { counts: Counts; large?: boolean }) {
   const c = normalizeCounts(counts);
-  const parts = DENOMINATIONS.filter((d) => (c[String(d)] || 0) !== 0);
-  if (parts.length === 0) return <Typography variant="body2" color="text.secondary">なし</Typography>;
+  // 渡さない金種も0枚で全10金種を表示し、他の金種表と揃える
+  // （0枚行は灰色文字で区別。行数が固定なので行が巨大に伸びない）
   return (
     <div className="ttable-wrap">
       <table className={large ? 'ttable tchange-table' : 'ttable'}>
         <thead><tr><th className="num col-denom">金種</th><th className="num col-count">枚数</th><th className="num col-amount">金額</th></tr></thead>
         <tbody>
-          {parts.map((d) => (
-            <tr key={d}>
+          {DENOMINATIONS.map((d) => (
+            <tr key={d} className={(c[String(d)] || 0) === 0 ? 'tdenom-zero' : undefined}>
               <td className="num tdenom-denom">{d.toLocaleString()}円</td>
               <td className="num tdenom-count">{c[String(d)]}枚</td>
               <td className="num tdenom-amount">{yen(d * (c[String(d)] || 0))}</td>
@@ -1284,9 +1284,6 @@ function ChangeScreen(props: {
               <span className="tchange-head-amount">{yen(result.changeDue)}</span>
               {result.changeDue === 0 && <span className="tchange-head-label">（ちょうど）</span>}
             </div>
-            <div className="tchange-summary">
-              合計 {yen(result.total)} ／ 受け取り {yen(result.receivedTotal)} ／ 提案 {yen(recordedTotal)}
-            </div>
           </div>
           <ToggleButton
             checked={manual}
@@ -1303,8 +1300,6 @@ function ChangeScreen(props: {
               onChange={setActual}
               maxCounts={result.available}
             />
-          ) : result.changeDue === 0 ? (
-            <Typography variant="body1">お渡しする金種はありません。</Typography>
           ) : (
             <DenomChips counts={recorded} large />
           )}
