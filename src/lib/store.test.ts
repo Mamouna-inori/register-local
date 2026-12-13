@@ -72,6 +72,26 @@ describe('ローカル保存（初期モードなし）', () => {
     expect(parseLocalDb('null')).toBeNull();
   });
 
+  it('親機スナップショットの壊れたレコードは落として描画例外を防ぐ', () => {
+    const parsed = parseLocalDb(JSON.stringify({
+      version: 2,
+      modes: [{ id: 'mode-x', label: '親機モード' }, '壊れ', null],
+      users: { 'mode-x': { u1: { id: 'u1', name: '誰か' }, bad: 'x' }, broken: 42 },
+      events: 'x',
+      items: { ev1: null },
+      sharedItems: [],
+      ledger: { ev1: { e1: { id: 'e1' }, bad: null } },
+    }));
+    expect(parsed).not.toBeNull();
+    expect(parsed!.modes.map((m) => m.id)).toEqual(['mode-x']);
+    expect(Object.keys(parsed!.users['mode-x'])).toEqual(['u1']);
+    expect(parsed!.users.broken).toBeUndefined();
+    expect(parsed!.events['mode-x']).toEqual({});
+    expect(parsed!.items.ev1).toBeUndefined();
+    expect(parsed!.sharedItems).toEqual({});
+    expect(Object.keys(parsed!.ledger.ev1)).toEqual(['e1']);
+  });
+
   it('除外墓標は保持され、初期ユーザーが補完されることもない', () => {
     const db = createEmptyDb();
     addModeToDb(db, '新サークル', 'mode-x', 123);

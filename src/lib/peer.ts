@@ -78,6 +78,20 @@ export async function encodeSignal(payload: SignalPayload): Promise<string> {
   // 'g'=gzip圧縮、'r'=無圧縮（CompressionStreamが無い環境向け）
   return CODE_PREFIX + (gz ? `g${bytesToBase64Url(gz)}` : `r${bytesToBase64Url(raw)}`);
 }
+/**
+ * QRコードで読み取りやすくするため、DataChannel接続に不要なSDP行を落とす。
+ * 残すのは v/o/s/t/m/c と ice-ufrag/ice-pwd/fingerprint/setup/mid/
+ * sctp-port/candidate 等の接続必須行のみ。候補行は経路そのものなので残す。
+ */
+export function stripSdp(sdp: string): string {
+  const dropPrefixes = [
+    'a=group:', 'a=extmap', 'a=msid-semantic:', 'a=ice-options:',
+    'a=max-message-size:', 'a=rtcp-mux', 'a=rtcp-rsize',
+  ];
+  return sdp.split(/\r\n|\n/)
+    .filter((line) => line && !dropPrefixes.some((p) => line.startsWith(p)))
+    .join('\r\n') + '\r\n';
+}
 export async function decodeSignal(code: string): Promise<SignalPayload> {
   const text = code.trim().replace(/\s+/g, '');
   if (!text.startsWith(CODE_PREFIX)) throw new Error('コードの形式が違います');
@@ -269,7 +283,7 @@ export async function hostCreateOfferCode(): Promise<string> {
   await pc.setLocalDescription(offer);
   await waitForIceGathering(pc);
   const sdp = pc.localDescription?.sdp ?? offer.sdp ?? '';
-  return encodeSignal({ v: 1, kind: 'offer', sdp });
+  return encodeSignal({ v: 1, kind: 'offer', sdp: stripSdp(sdp) });
 }
 
 async function handleHostMessage(peer: HostPeer, text: string) {
@@ -281,7 +295,12 @@ async function handleHostMessage(peer: HostPeer, text: string) {
   }
   if (msg.t === 'op' && msg.op) {
     // 親機が直列適用し、store変更通知で全子機へ配信される
-    await applyRemoteOp(msg.op);
+    try {
+      await applyRemoteOp(msg.op);
+    } catch {
+      setState({ error: '子機の操作を適用できませんでした。子機側で再ペアリングしてください' });
+      return;
+    }
     scheduleBroadcast();
   }
 }
@@ -378,13 +397,21 @@ export async function childJoinWithOfferCode(code: string): Promise<string> {
       });
     }
   }, 15000);
-  return encodeSignal({ v: 1, kind: 'answer', sdp: pc.localDescription?.sdp ?? answer.sdp ?? '' });
+  return encodeSignal({ v: 1, kind: 'answer', sdp: stripSdp(pc.localDescription?.sdp ?? answer.sdp ?? '') });
 }
 
 async function handleChildMessage(text: string) {
   let msg: { t?: string; gz?: string; db?: unknown };
   try { msg = JSON.parse(text); } catch { return; }
-  if (msg.t === 'snapshot') await applySnapshotMessage(msg);
+  if (msg.t === 'snapshot') {
+    try {
+      const ok = await applySnapshotMessage(msg);
+      if (!ok) throw new Error('snapshot parse failed');
+    } catch {
+      // 壊れたスナップショットで真っ黒にせず、切断して自分のデータへ戻す
+      disconnectChild('親機データの受信に失敗しました。自分のデータ表示に戻りました。再ペアリングしてください');
+    }
+  }
 }
 
 export function disconnectChild(message: string) {

@@ -128,15 +128,30 @@ export function parseLocalDb(raw: string): LocalDb | null {
   if (!parsed || typeof parsed !== 'object') return null;
   const d = parsed as Partial<LocalDb>;
   if (!Array.isArray(d.modes)) return null;
+  // 親機スナップショット等、外部から来たDBで描画が落ちて真っ黒にならないよう、
+  // 各レコードが素のオブジェクトであることまで検証・補完する
+  const asRecord = <T,>(v: unknown): Record<string, T> => {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
+    const out: Record<string, T> = {};
+    for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+      if (val && typeof val === 'object' && !Array.isArray(val)) out[k] = val as T;
+    }
+    return out;
+  };
   const db: LocalDb = {
     version: 2,
     modes: d.modes.filter((m): m is ModeDef => !!m && typeof m.id === 'string' && typeof m.label === 'string'),
-    users: (d.users ?? {}) as LocalDb['users'],
-    events: (d.events ?? {}) as LocalDb['events'],
-    items: (d.items ?? {}) as LocalDb['items'],
-    sharedItems: (d.sharedItems ?? {}) as LocalDb['sharedItems'],
-    ledger: (d.ledger ?? {}) as LocalDb['ledger'],
+    users: asRecord(d.users),
+    events: asRecord(d.events),
+    items: asRecord(d.items),
+    sharedItems: asRecord(d.sharedItems),
+    ledger: asRecord(d.ledger),
   };
+  for (const key of ['users', 'events', 'items', 'ledger'] as const) {
+    for (const [k, v] of Object.entries(db[key])) {
+      db[key][k] = asRecord(v) as never;
+    }
+  }
   for (const m of db.modes) {
     if (!db.users[m.id]) db.users[m.id] = {};
     if (!db.events[m.id]) db.events[m.id] = {};

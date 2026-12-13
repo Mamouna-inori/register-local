@@ -61,6 +61,9 @@ import {
   hostCreateOfferCode, hostDisconnectAll, serverConnect, serverDisconnect,
   serverUploadLocalDb, subscribePeer,
 } from './lib/peer';
+// 親機サーバーの実ファイル内容を埋め込み、アプリからDLできるようにする
+// （Pages配信でも確実に取得でき、リポジトリの server.mjs と常に一致する）
+import serverSource from '../server.mjs?raw';
 import { collectUserNames, membershipModesOf, unionNames, validateUserName } from './lib/users';
 import {
   UserManageOrigin,
@@ -2462,6 +2465,152 @@ function PeerSteps(props: { steps: string[]; current: number }) {
   );
 }
 
+/** 接続コード／応答コードのQR表示。長すぎて描けない場合は注記を出す */
+function PeerQrView(props: { text: string; label: string }) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+    if (!props.text || !canvasRef.current) return;
+    const canvas = canvasRef.current;
+    // QR生成ライブラリは連携画面でだけ要るので遅延読み込みする
+    import('qrcode')
+      .then((mod) => mod.default.toCanvas(canvas, props.text, {
+        errorCorrectionLevel: 'M',
+        margin: 2,
+        width: 320,
+        color: { dark: '#000000', light: '#ffffff' },
+      }))
+      .catch(() => setFailed(true));
+  }, [props.text]);
+  if (!props.text) return null;
+  if (failed) {
+    return (
+      <ScreenNote>
+        コードが長くQR表示できません。下のコピー＆貼り付けで渡してください。
+      </ScreenNote>
+    );
+  }
+  return (
+    <Box className="tpeer-qr-wrap">
+      <canvas ref={canvasRef} className="tpeer-qr" role="img" aria-label={`${props.label}のQRコード`} />
+      <ScreenNote>相手の端末で「QRコードを読み取る」からこのQRを読み取ってください。</ScreenNote>
+    </Box>
+  );
+}
+
+interface BarcodeDetectorLike {
+  detect: (source: CanvasImageSource) => Promise<{ rawValue?: string }[]>;
+}
+
+/**
+ * カメラでQRを読み取る。BarcodeDetector対応ブラウザではそれを、
+ * 非対応ではjsQRで映像フレームを解析する。権限拒否・非対応時は
+ * エラー表示してコピー＆貼り付けへ自然に戻れる。
+ */
+function PeerQrScanner(props: {
+  label: string;
+  onResult: (text: string) => void;
+  onCancel: () => void;
+}) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [error, setError] = useState('');
+  const doneRef = useRef(false);
+  useEffect(() => {
+    let stream: MediaStream | null = null;
+    let raf = 0;
+    let stopped = false;
+    const canvas = document.createElement('canvas');
+    const Detector = (window as unknown as {
+      BarcodeDetector?: new (opts?: { formats?: string[] }) => BarcodeDetectorLike;
+    }).BarcodeDetector;
+    const detector = Detector ? new Detector({ formats: ['qr_code'] }) : null;
+    const finish = (text: string) => {
+      if (doneRef.current) return;
+      doneRef.current = true;
+      props.onResult(text.trim());
+    };
+    const tick = async () => {
+      if (stopped || doneRef.current) return;
+      const video = videoRef.current;
+      if (video && video.readyState >= 2 && video.videoWidth > 0) {
+        try {
+          if (detector) {
+            const codes = await detector.detect(video);
+            const value = codes.find((c) => c.rawValue)?.rawValue;
+            if (value) { finish(value); return; }
+          } else {
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            if (ctx) {
+              ctx.drawImage(video, 0, 0);
+              const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+              const { default: jsQR } = await import('jsqr');
+              const found = jsQR(img.data, img.width, img.height);
+              if (found?.data) { finish(found.data); return; }
+            }
+          }
+        } catch { /* 次フレームで再試行 */ }
+      }
+      raf = requestAnimationFrame(() => { void tick(); });
+    };
+    (async () => {
+      try {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          throw new Error('このブラウザではカメラを使えません');
+        }
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'environment' }, audio: false,
+        });
+        if (stopped) { stream.getTracks().forEach((t) => t.stop()); return; }
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play();
+        }
+        raf = requestAnimationFrame(() => { void tick(); });
+      } catch (e) {
+        setError(
+          'カメラを使えませんでした（権限拒否または非対応）。' +
+          '下の欄へコピー＆貼り付けで渡してください。' +
+          (e instanceof Error && e.message ? `（${e.message}）` : ''),
+        );
+      }
+    })();
+    return () => {
+      stopped = true;
+      cancelAnimationFrame(raf);
+      stream?.getTracks().forEach((t) => t.stop());
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return (
+    <Box className="tpeer-qr-wrap">
+      {error ? <Alert severity="error">{error}</Alert> : (
+        <>
+          <video ref={videoRef} className="tpeer-qr-video" playsInline muted
+            aria-label={`${props.label}のQR読み取りカメラ`} />
+          <ScreenNote>{props.label}のQRコードをカメラに写してください。</ScreenNote>
+        </>
+      )}
+      <Box className="tpeer-btn-row">
+        <Button onClick={props.onCancel}>QR読み取りをやめる</Button>
+      </Box>
+    </Box>
+  );
+}
+
+/** 親機サーバー server.mjs をアプリからダウンロードする */
+function downloadServerFile() {
+  const blob = new Blob([serverSource], { type: 'text/javascript;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'server.mjs';
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 function PeerScreen(props: { onClose: () => void; onNotice: (s: string) => void }) {
   const [, setTick] = useState(0);
   useEffect(() => subscribePeer(() => setTick((t) => t + 1)), []);
@@ -2486,6 +2635,10 @@ function PeerScreen(props: { onClose: () => void; onNotice: (s: string) => void 
   const [serverCode, setServerCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState('');
+  // QR読み取り中か（'offer'=子機が接続コードを読む／'answer'=親機が応答コードを読む）
+  const [scanning, setScanning] = useState<'offer' | 'answer' | null>(null);
+  // 各役割画面から設定方法へ行った場合の戻り先（元の段階に戻る）
+  const [guideReturn, setGuideReturn] = useState<PeerView | null>(null);
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -2534,6 +2687,19 @@ function PeerScreen(props: { onClose: () => void; onNotice: (s: string) => void 
   const backToSelect = (
     <Button className="tbtn-stage-back" onClick={() => goView('select')}>戻る</Button>
   );
+  // 各方式・各役割画面から、その方式の設定方法へ直接行くリンク。
+  // 戻ると元の役割画面・段階に戻る（段階stateは保持される）。
+  const guideLink = (topic: GuideTopic, from: PeerView) => (
+    <Box className="tpeer-btn-row">
+      <Button onClick={() => {
+        setGuideReturn(from);
+        setGuideTopic(topic);
+        goView('guide');
+      }}>
+        この方式の設定方法を見る
+      </Button>
+    </Box>
+  );
 
   // ---------- 方式・役割の選択 ----------
   if (view === 'select') {
@@ -2579,7 +2745,11 @@ function PeerScreen(props: { onClose: () => void; onNotice: (s: string) => void 
           <Button
             className={pendingView ? 'tbtn-set-blink' : undefined}
             disabled={!pendingView}
-            onClick={() => pendingView && goView(pendingView)}
+            onClick={() => {
+              if (!pendingView) return;
+              if (pendingView === 'guide') { setGuideReturn(null); setGuideTopic(null); }
+              goView(pendingView);
+            }}
           >
             次へ
           </Button>
@@ -2597,6 +2767,7 @@ function PeerScreen(props: { onClose: () => void; onNotice: (s: string) => void 
           <div className="tpeer-layout">
             {statusTable}
             <PeerSteps steps={steps} current={hostStep} />
+            {guideLink('host', 'host')}
             {errorAlert}
             {hostStep === 1 && (
               <>
@@ -2619,19 +2790,39 @@ function PeerScreen(props: { onClose: () => void; onNotice: (s: string) => void 
             )}
             {hostStep === 2 && (
               <>
+                <PeerQrView text={offerCode} label="接続コード" />
                 <textarea className="tpeer-code" readOnly value={offerCode} rows={5}
                   aria-label="接続コード（子機へ渡す）" onFocus={(e) => e.target.select()} />
                 <Box className="tpeer-btn-row">
                   <Button onClick={() => copyText(offerCode, '接続コード')}>接続コードをコピー</Button>
                 </Box>
                 <ScreenNote>
-                  コピーしてメッセージ等で子機へ送ってください。コードを知る端末だけが接続でき、
+                  子機でQRを読み取るか、コピーしてメッセージ等で子機へ送ってください。コードを知る端末だけが接続でき、
                   データは端末間を直接流れます。
                 </ScreenNote>
               </>
             )}
             {hostStep === 3 && (
               <>
+                {scanning === 'answer' ? (
+                  <PeerQrScanner label="応答コード" onCancel={() => setScanning(null)}
+                    onResult={(text) => {
+                      setScanning(null);
+                      setAnswerInput(text);
+                      run(async () => {
+                        await hostAcceptAnswerCode(text);
+                        setAnswerInput('');
+                        setOfferCode('');
+                        goHostStep(4);
+                      });
+                    }} />
+                ) : (
+                  <Box className="tpeer-btn-row">
+                    <Button variant="contained" onClick={() => setScanning('answer')}>
+                      応答コードをQRで読み取る
+                    </Button>
+                  </Box>
+                )}
                 <textarea className="tpeer-code" value={answerInput} rows={5}
                   aria-label="応答コード（子機から受け取る）"
                   placeholder="子機の応答コードをここに貼り付け"
@@ -2705,9 +2896,27 @@ function PeerScreen(props: { onClose: () => void; onNotice: (s: string) => void 
           <div className="tpeer-layout">
             {statusTable}
             <PeerSteps steps={steps} current={childStep} />
+            {guideLink('child', 'child')}
             {errorAlert}
             {childStep === 1 && (
               <>
+                {scanning === 'offer' ? (
+                  <PeerQrScanner label="接続コード" onCancel={() => setScanning(null)}
+                    onResult={(text) => {
+                      setScanning(null);
+                      setOfferInput(text);
+                      run(async () => {
+                        setAnswerCode(await childJoinWithOfferCode(text));
+                        goChildStep(2);
+                      });
+                    }} />
+                ) : (
+                  <Box className="tpeer-btn-row">
+                    <Button variant="contained" onClick={() => setScanning('offer')}>
+                      接続コードをQRで読み取る
+                    </Button>
+                  </Box>
+                )}
                 <textarea className="tpeer-code" value={offerInput} rows={5}
                   aria-label="接続コード（親機から受け取る）"
                   placeholder="親機の接続コードをここに貼り付け"
@@ -2720,13 +2929,14 @@ function PeerScreen(props: { onClose: () => void; onNotice: (s: string) => void 
             )}
             {childStep === 2 && (
               <>
+                <PeerQrView text={answerCode} label="応答コード" />
                 <textarea className="tpeer-code" readOnly value={answerCode} rows={5}
                   aria-label="応答コード（親機へ渡す）" onFocus={(e) => e.target.select()} />
                 <Box className="tpeer-btn-row">
                   <Button onClick={() => copyText(answerCode, '応答コード')}>応答コードをコピー</Button>
                 </Box>
                 <ScreenNote>
-                  コピーしてメッセージ等で親機へ送ってください。親機が応答コードを受け付けると接続されます。
+                  親機でQRを読み取るか、コピーしてメッセージ等で親機へ送ってください。親機が応答コードを受け付けると接続されます。
                 </ScreenNote>
               </>
             )}
@@ -2799,6 +3009,7 @@ function PeerScreen(props: { onClose: () => void; onNotice: (s: string) => void 
           <div className="tpeer-layout">
             {statusTable}
             <PeerSteps steps={steps} current={connected ? 2 : 1} />
+            {guideLink('server', 'server')}
             {errorAlert}
             {!connected && (
               <>
@@ -2822,7 +3033,12 @@ function PeerScreen(props: { onClose: () => void; onNotice: (s: string) => void 
                     </tr>
                   </tbody>
                 </table>
+                <Box className="tpeer-btn-row">
+                  <Button onClick={downloadServerFile}>server.mjs をダウンロード</Button>
+                </Box>
                 <ScreenNote>
+                  親機PCに Node.js（18以上）を入れ、ダウンロードした server.mjs を
+                  置いたフォルダで「node server.mjs」を実行してください。
                   サーバーのデータが正になります。httpsのページからはhttpのLANサーバーへ
                   直接つなげないため、子機は親機URL（http://親機IP:8787/）から開いてください。
                   起動方法は「設定方法」を参照してください。
@@ -2879,20 +3095,20 @@ function PeerScreen(props: { onClose: () => void; onNotice: (s: string) => void 
   const guideRows: Record<GuideTopic, [string, string][]> = {
     host: [
       ['1', '「WebRTC 親機」を選び、接続コードを発行する（子機1台につき1つ）'],
-      ['2', '接続コードをコピーして、メッセージ等で子機へ送る'],
-      ['3', '子機から応答コードを受け取り、貼り付けて「応答コードで接続」を押す'],
+      ['2', '接続コードのQRを子機で読み取る（またはコピーしてメッセージ等で送る）'],
+      ['3', '子機の応答コードQRを読み取る（または貼り付けて「応答コードで接続」）'],
       ['4', '子機を増やす場合は「もう1台追加」から台数分繰り返す'],
       ['正のデータ', 'この端末のデータ。子機の書き込みはこの端末で適用され全子機へ配信される'],
     ],
     child: [
-      ['1', '「WebRTC 子機」を選び、親機の接続コードを貼り付ける'],
-      ['2', '応答コードを生成し、コピーして親機へ送る'],
+      ['1', '「WebRTC 子機」を選び、親機の接続コードQRを読み取る（または貼り付ける）'],
+      ['2', '応答コードを生成し、QRを親機で読み取ってもらう（またはコピーして送る）'],
       ['3', '親機が受け付けると接続完了。親機のデータを表示・操作できる'],
       ['自分のデータ', '上書きされない。切断すると自分のデータ表示に戻る'],
       ['切断時', '再ペアリングが必要（接続コードの発行からやり直し）'],
     ],
     server: [
-      ['1', '親機PCにNode.js（18以上）を入れ、リポジトリの server.mjs を置く'],
+      ['1', '親機PCにNode.js（18以上）を入れ、この画面の「server.mjs をダウンロード」で取得して置く'],
       ['2', '下のコマンドで起動すると、ペアリングコードと子機用URLが表示される'],
       ['3', '子機は同じWi-Fi／テザリング／Tailscale経由でそのURL（http://親機IP:8787/）を開く'],
       ['4', '「親機サーバーへ接続」でURLと6桁コードを入れて接続する'],
@@ -2964,16 +3180,32 @@ function PeerScreen(props: { onClose: () => void; onNotice: (s: string) => void 
             </tbody>
           </table>
           {guideTopic === 'server' && (
-            <Box className="tpeer-field-row">
-              <input className="tpeer-input" readOnly value="node server.mjs"
-                aria-label="親機サーバー起動コマンド" onFocus={(e) => e.target.select()} />
-              <Button onClick={() => copyText('node server.mjs', '起動コマンド')}>起動コマンドをコピー</Button>
-            </Box>
+            <>
+              <Box className="tpeer-btn-row">
+                <Button variant="contained" onClick={downloadServerFile}>
+                  server.mjs をダウンロード
+                </Button>
+              </Box>
+              <ScreenNote>
+                親機PCに Node.js（18以上）を入れ、ダウンロードした server.mjs を
+                置いたフォルダで下のコマンドを実行してください。
+                ペアリングコードと子機用URLが表示されます。
+              </ScreenNote>
+              <Box className="tpeer-field-row">
+                <input className="tpeer-input" readOnly value="node server.mjs"
+                  aria-label="親機サーバー起動コマンド" onFocus={(e) => e.target.select()} />
+                <Button onClick={() => copyText('node server.mjs', '起動コマンド')}>起動コマンドをコピー</Button>
+              </Box>
+            </>
           )}
         </div>
       </ScreenBody>
       <ScreenActions>
-        <Button className="tbtn-stage-back" onClick={() => { setGuideTopic(null); triggerScanTransition(); }}>
+        <Button className="tbtn-stage-back" onClick={() => {
+          // 役割画面から来た場合は元の役割画面・段階へ直接戻る
+          if (guideReturn) { const back = guideReturn; setGuideReturn(null); setGuideTopic(null); goView(back); }
+          else { setGuideTopic(null); triggerScanTransition(); }
+        }}>
           戻る
         </Button>
       </ScreenActions>
@@ -3139,7 +3371,14 @@ export default function App() {
   const modeIds = modesList.map((m) => m.id);
   const usersByMode: Record<ModeId, ReturnType<typeof getUsers>> =
     Object.fromEntries(modeIds.map((m) => [m, getUsers(m)]));
-  const usersState = mode ? usersByMode[mode] : { users: [], loaded: false };
+  // 子機接続で親機DBに切り替わると、保存済み選択のモードIDが親機側に
+  // 存在しないことがある（端末ごとにモードIDが違う）。そのまま描画すると
+  // usersByMode[mode] が undefined で例外→真っ黒になるため、存在しない
+  // モードは未選択として初期選択へ戻す。
+  const modeValid = mode !== null && modesList.some((m) => m.id === mode);
+  const usersState = modeValid && mode
+    ? usersByMode[mode] ?? { users: [], loaded: true }
+    : { users: [], loaded: false };
   const savedUserNames = usersState.users.map((u) => u.name);
   const isYakiri = mode !== null && usesSharedCatalog(mode);
   // 受け渡し・未受け渡し残高の対象は自モード以外の全モード。
@@ -3250,7 +3489,7 @@ export default function App() {
 
   const effectiveStep: SetupStep =
     setupStep ??
-    (!mode ? 'mode' : !eventId || (eventsState.loaded && !currentEvent) ? 'event' : !user ? 'user' : null);
+    (!modeValid ? 'mode' : !eventId || (eventsState.loaded && !currentEvent) ? 'event' : !user ? 'user' : null);
 
   // 選択画面に入ったら保存済み選択を初期選択状態にする
   useEffect(() => {
@@ -4699,6 +4938,7 @@ export default function App() {
         userNameScreen ? 'user-name' : '',
         userManageOpen ? 'user-manage' : '',
         modeAddOpen ? 'mode-add' : '',
+        peerOpen ? 'peer' : '',
       ].join(':')
     : screenKey;
   const renderShell = () => (

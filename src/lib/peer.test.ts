@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
-  ChunkReassembler, chunkMessage, decodeSignal, encodeSignal,
+  ChunkReassembler, chunkMessage, decodeSignal, encodeSignal, stripSdp,
 } from './peer';
 
 // storeはlocalStorageを使うため、動的import前にスタブを用意する
@@ -27,6 +27,31 @@ describe('シグナリングコード符号化', () => {
     const code = await encodeSignal({ v: 1, kind: 'offer', sdp: 'v=0' });
     const messy = ` ${code.slice(0, 10)}\n${code.slice(10)} `;
     expect((await decodeSignal(messy)).sdp).toBe('v=0');
+  });
+  it('stripSdpは不要行だけ落として必須行と候補を残す', () => {
+    const sdp = [
+      'v=0', 'o=- 123 2 IN IP4 127.0.0.1', 's=-', 't=0 0',
+      'a=group:BUNDLE 0', 'a=extmap-allow-mixed', 'a=msid-semantic: WMS',
+      'm=application 9 UDP/DTLS/SCTP webrtc-datachannel', 'c=IN IP4 0.0.0.0',
+      'a=ice-ufrag:abcd', 'a=ice-pwd:secretsecretsecretsecret',
+      'a=ice-options:trickle',
+      'a=fingerprint:sha-256 AA:BB', 'a=setup:actpass', 'a=mid:0',
+      'a=sctp-port:5000', 'a=max-message-size:262144',
+      'a=candidate:1 1 udp 2113937151 192.168.0.10 50000 typ host generation 0',
+      '',
+    ].join('\r\n');
+    const stripped = stripSdp(sdp);
+    expect(stripped).not.toContain('group:BUNDLE');
+    expect(stripped).not.toContain('extmap');
+    expect(stripped).not.toContain('msid-semantic');
+    expect(stripped).not.toContain('ice-options');
+    expect(stripped).not.toContain('max-message-size');
+    for (const keep of ['v=0', 'm=application', 'a=ice-ufrag:abcd',
+      'a=fingerprint:sha-256 AA:BB', 'a=setup:actpass', 'a=sctp-port:5000',
+      'a=candidate:1 1 udp']) {
+      expect(stripped).toContain(keep);
+    }
+    expect(stripped.length).toBeLessThan(sdp.length);
   });
   it('形式違いはエラー', async () => {
     await expect(decodeSignal('hello')).rejects.toThrow();

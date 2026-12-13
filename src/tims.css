@@ -1116,3 +1116,8 @@ table.tsummary-compact th,table.tsummary-compact td{height:24px;padding:1px 6px;
 .tpeer-field-row>span{width:56px;flex-shrink:0}
 .tpeer-input{flex:1;min-width:0;width:100%;box-sizing:border-box;background:#000;color:#fff;
   border:1px solid #d6d6d9;font-family:inherit;font-size:16px;padding:8px}
+/* QR表示/読取: 白地QRを中央に大きく。読み取りやすさ優先で装飾なし */
+.tpeer-qr-wrap{display:flex;flex-direction:column;align-items:center;gap:8px}
+.tpeer-qr{background:#fff;border:1px solid #d6d6d9;max-width:min(320px,80vw);height:auto}
+.tpeer-qr-video{background:#000;border:1px solid #d6d6d9;width:min(420px,90vw);
+  max-height:50vh;object-fit:cover}
