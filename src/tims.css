@@ -364,7 +364,7 @@ table.tchange-table{font-size:20px;font-family:var(--font-dot)}
   .ttop-panels{width:140px}
 }
 @media (min-width:900px){
-  /* 800幅の比率を1180パネルへ: 左28% / 時刻20.6% / 空白14.9% / 灰パネル22% / 空白7.3% / 初期6.8% */
+  /* 800幅の比率をPC全幅パネルへ: 左28% / 時刻20.6% / 空白14.9% / 灰パネル22% / 空白7.3% / 初期6.8% */
   .ttop-left{flex:0 0 28%;padding-left:16px}
   .ttop-clock{width:20.6%;padding:2px 12px}
   .ttop-time{font-size:20px;letter-spacing:4px;line-height:20px}
@@ -1075,4 +1075,18 @@ table.tsummary-compact th,table.tsummary-compact td{height:24px;padding:1px 6px;
   white-space:normal;overflow-wrap:anywhere}
 @media (min-width:600px){
   .tchoice-btn.tmode-btn{height:clamp(180px,36vh,260px);font-size:20px}
+}
+
+/* PC全幅表示（2026-12-13 Ogawa指示）: 本体1180px固定＋左右の黒余白を
+   廃止し、900px以上はブラウザ表示領域いっぱいに表示する。地色は全面に
+   広がり余黒は作らない。表・入力欄が横に間延びしないよう、2カラム系
+   レイアウトと案内設定表には上限を設けて中央に置く（背景は全面のまま）。
+   格子系（レジ品目・選択肢）はauto-fillで列数が増えて全幅を使う。
+   スマホ/タブレット（900px未満）は現行維持。 */
+@media (min-width:900px){
+  .tform-stack,.tcheckout-layout,.tcash-layout,.tsummary-user-layout,
+  .tchange-layout{width:100%;max-width:1500px;margin-inline:auto}
+  .tsetting-table-wrap{max-width:1100px;margin-inline:auto;width:100%}
+  .tkeypad{max-width:1100px;margin-inline:auto;width:100%}
+  .tform-stack>.tkeypad{max-width:none}
 }

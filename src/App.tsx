@@ -3244,7 +3244,7 @@ export default function App() {
 
   const renderMain = () => (
     <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
-      <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', width: '100%', maxWidth: 1180, mx: 'auto', px: 1, py: 1 }}>
+      <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', width: '100%', px: 1, py: 1 }}>
         {tab === 'menu' && (
           // 機能一覧（exe C00AA 車掌メニュー: 240x65ボタンの格子）
           <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
@@ -4119,7 +4119,7 @@ export default function App() {
       className="tapp-shell"
       sx={{
         backgroundColor: TIMS.bezel,
-        p: { xs: 0, sm: 1.5 },
+        p: { xs: 0, sm: 1.5, md: 0 },
         display: 'flex',
         justifyContent: 'center',
       }}
@@ -4129,7 +4129,7 @@ export default function App() {
         sx={{
           flex: 1,
           minWidth: 0,
-          maxWidth: { xs: '100%', sm: 1180 },
+          maxWidth: '100%',
           display: 'flex',
           flexDirection: 'column',
           backgroundColor: TIMS.bg,
