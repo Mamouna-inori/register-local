@@ -399,7 +399,7 @@ function ScreenTitleRow(props: { code: string; title: string }) {
         px: { xs: 1.5, md: 3 }, py: 0.25, borderBottom: `1px solid ${TIMS.lineDim}`,
       }}
     >
-      <Typography sx={{ fontSize: 16, color: '#ffffff' }}>{props.code}</Typography>
+      <Typography data-halfwidth sx={{ fontSize: 16, color: '#ffffff' }}>{props.code}</Typography>
       <span className="ttitle" style={{ transform: `scaleX(${titleScale(props.title)})` }}>{props.title}</span>
     </Box>
   );
