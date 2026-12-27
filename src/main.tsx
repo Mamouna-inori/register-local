@@ -1,6 +1,7 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
+import { installFullWidthDigits } from './ui';
 import { disconnectChild, hostDisconnectAll, serverDisconnect } from './lib/peer';
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
@@ -71,6 +72,7 @@ class ErrorBoundary extends React.Component<
   }
 }
 
+installFullWidthDigits(document.getElementById('root')!);
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <ErrorBoundary>

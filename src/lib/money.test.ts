@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { makeChange, makePartialChange, settleAllocation } from './money';
-import { DENOMINATIONS, countsPieces, countsTotal, emptyCounts, normalizeCounts } from './types';
+import { DENOMINATIONS, countsPieces, countsTotal, emptyCounts, fwDigits, normalizeCounts, yen } from './types';
 
 describe('makeChange', () => {
   it('0円は空', () => {
@@ -198,5 +198,19 @@ describe('精算配分の2000円札バランス', () => {
     expect(result.exact).toBe(true);
     expect(result.allocation.A['2000']).toBe(1);
     expect(result.allocation.B['100']).toBe(20);
+  });
+});
+
+
+describe('全角数字表示', () => {
+  it('fwDigitsは数字のみ全角化し、カンマ・小数点・英字はそのまま', () => {
+    expect(fwDigits('C01AF 12,345.6')).toBe('C０１AF １２,３４５.６');
+    expect(fwDigits(2026)).toBe('２０２６');
+    expect(fwDigits('数字なし')).toBe('数字なし');
+  });
+  it('yenは全角数字＋カンマ＋円', () => {
+    expect(yen(12345)).toBe('１２,３４５円');
+    expect(yen(0)).toBe('０円');
+    expect(yen(-300)).toBe('-３００円');
   });
 });

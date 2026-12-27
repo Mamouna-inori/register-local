@@ -1,6 +1,7 @@
 // 自前UIコンポーネント（E233系TIMSモニタ再現）。MUI/Emotionは使わない。
 // 見た目は tims.css の単色ベベルボタン・スレート地・黒帯で構成する。
 import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { fwDigits } from './lib/types';
 
 /**
  * exeの_Blinkは押下ボタン自体の点滅ではない。選択肢を押すと設定ボタン
@@ -703,7 +704,7 @@ export function AmountKeypad(
       <div className="tkeypad-panel">
         <span className="tkeypad-label">{props.label}</span>
         <span className="tkeypad-value" aria-label={`${props.label} ${props.value}${props.unit ?? '円'}`}>
-          {props.formatValue ? props.formatValue(props.value) : props.value.toLocaleString()}{props.unit ?? '円'}
+          {props.formatValue ? props.formatValue(props.value) : fwDigits(props.value.toLocaleString())}{props.unit ?? '円'}
         </span>
       </div>
       <TenKey
@@ -1237,12 +1238,12 @@ export function PriceField(
   return (
     <SettingRow
       label={props.label}
-      value={props.displayValue ?? `${props.value.toLocaleString()}円`}
+      value={props.displayValue ?? `${fwDigits(props.value.toLocaleString())}円`}
       disabled={props.disabled}
       extra={props.extra}
       ariaLabel={props.disabled
-        ? `${props.label} ${props.displayValue ?? `${props.value.toLocaleString()}円`}`
-        : `${props.label} ${props.value.toLocaleString()}円。押してテンキーで変更`}
+        ? `${props.label} ${props.displayValue ?? `${fwDigits(props.value.toLocaleString())}円`}`
+        : `${props.label} ${fwDigits(props.value.toLocaleString())}円。押してテンキーで変更`}
       onOpen={() => {
         setPending(props.value);
         setOpen(true);
@@ -1613,4 +1614,40 @@ export function PageNav(props: { pager: Pager }) {
       </button>
     </span>
   );
+}
+
+
+/**
+ * 画面表示の数字を全て全角にする（2026-12-27 Ogawa指示）。
+ * 金額等の共通整形（yen/fwDigits）を通らない個別表示（数量・時刻・画面コード・
+ * 注記中の数字・名称中の数字等）の漏れを防ぐため、表示テキストノードを
+ * MutationObserverで一括変換する。入力欄・接続コード（textarea）・URLを含む
+ * テキスト・data-halfwidth指定要素は対象外で、保存値やCSVには影響しない。
+ */
+export function installFullWidthDigits(root: HTMLElement): void {
+  const skipTags = new Set(['TEXTAREA', 'INPUT', 'SELECT', 'SCRIPT', 'STYLE']);
+  const convertNode = (node: Node): void => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const parent = node.parentElement;
+      if (!parent || skipTags.has(parent.tagName)) return;
+      if (parent.closest('[data-halfwidth]')) return;
+      const text = node.nodeValue ?? '';
+      if (!/[0-9]/.test(text) || /https?:\/\//.test(text)) return;
+      node.nodeValue = fwDigits(text);
+      return;
+    }
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      const el = node as HTMLElement;
+      if (skipTags.has(el.tagName) || el.hasAttribute('data-halfwidth')) return;
+      el.childNodes.forEach(convertNode);
+    }
+  };
+  convertNode(root);
+  const observer = new MutationObserver((mutations) => {
+    for (const m of mutations) {
+      if (m.type === 'characterData') convertNode(m.target);
+      m.addedNodes.forEach(convertNode);
+    }
+  });
+  observer.observe(root, { childList: true, characterData: true, subtree: true });
 }
