@@ -34,7 +34,7 @@ class ErrorBoundary extends React.Component<
         minHeight: '100dvh', background: '#5b6862', color: '#fff',
         display: 'flex', flexDirection: 'column', alignItems: 'center',
         justifyContent: 'center', gap: 16, padding: 24, boxSizing: 'border-box',
-        fontFamily: '"MS Gothic","ＭＳ ゴシック",sans-serif',
+        fontFamily: '"DotGothic16","MS Gothic","ＭＳ ゴシック",sans-serif',
       }}>
         <div style={{
           background: '#ff403c', color: '#fff', padding: '8px 16px',

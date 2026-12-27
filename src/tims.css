@@ -8,7 +8,7 @@
   --yellow:#fffb3c; --red:#ff403c;
   --blue:#365e79; --blue-hover:#365e79; --blue-pressed:#31556a;
   --selected-bg:#fff6c3; --selected-text:#000;
-  --font:"MS Gothic","ＭＳ ゴシック","DotGothic16","Hiragino Kaku Gothic ProN",sans-serif;
+  --font:"DotGothic16","MS Gothic","ＭＳ ゴシック","Hiragino Kaku Gothic ProN",sans-serif;
   --font-dot:"DotGothic16","MS Gothic","ＭＳ ゴシック",sans-serif;
 }
 *{box-sizing:border-box}
@@ -467,7 +467,7 @@ table.tchange-table{font-size:20px;font-family:var(--font-dot)}
    上部黒パネル（patternPanel 587x116）にラベル＋値欄（patternBox白文字）、
    下部キーパネル（661x61）に54x43キー（ピッチ54・隙間なし）を1段。
    スマホは7列×2段に折る。エラー帯は固定高さスロットでキーを動かさない ---- */
-.tkeypad{display:flex;flex-direction:column;gap:8px}
+.tkeypad{display:flex;flex-direction:column;gap:8px;margin-top:auto}
 .tkeypad-panel{
   display:flex;align-items:center;gap:12px;min-height:64px;padding:10px 12px;
   background:#000;border:1px solid var(--line);
@@ -478,17 +478,12 @@ table.tchange-table{font-size:20px;font-family:var(--font-dot)}
   background:var(--selected-bg);color:#000;
   border:1px solid var(--line);font-family:var(--font-dot);font-size:20px;line-height:1.3;white-space:nowrap;
 }
-.tkeypad-keys{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:0 1px}
-.tkey{min-height:44px;padding:2px 1px;font-size:18px}
-.tkey-clear{grid-column:span 2;font-size:16px}
+.tkey{min-height:44px;padding:2px 1px;font-size:18px;font-family:var(--font-dot)}
 @media (min-width:600px){
-  .tkeypad-keys{grid-template-columns:repeat(13,minmax(0,1fr))}
   .tkey{min-height:46px}
-  .tkey-clear{grid-column:auto}
 }
 @media (min-width:900px){
   .tform-stack>.tkeypad{grid-column:1/-1}
-  .tkey{min-height:48px;font-size:20px}
 }
 
 /* ---- ページング（exe前画面/次画面105x46、操作段右側） ---- */
@@ -1123,7 +1118,7 @@ table.tsummary-compact th,table.tsummary-compact td{height:24px;padding:1px 6px;
    1画面1目的構成で、スクロール前提の長文画面は廃止。状態・手順・
    設定方法は黒地白罫線表、現在の手順行は選択セル様式の黄色地。
    コード欄は高さを確保し、折り返して全文が見えるようにする。 */
-.tpeer-layout{display:flex;flex-direction:column;gap:8px;width:100%;max-width:1100px;margin-inline:auto}
+.tpeer-layout{display:flex;flex-direction:column;gap:8px;width:100%;max-width:1100px;margin-inline:auto;height:100%}
 .tpeer-layout .tsetup-unit{margin:0}
 .tpeer-status{width:100%}
 .tpeer-status th{text-align:left;width:72px}
@@ -1202,18 +1197,22 @@ table.tsummary-compact th,table.tsummary-compact td{height:24px;padding:1px 6px;
    スマホ幅で1キー約65px級に抑える。右下「確定」と操作段左の「戻る」は
    対角に離れ、誤タップしにくい */
 .tdiscount-layout{display:flex;flex-direction:column;gap:10px;flex:1;min-height:0;height:100%}
+.tdiscount-layout>.ttenkey{margin-top:auto}
 .tdiscount-table th{width:40%}
 .tdiscount-value{font-family:var(--font-dot);font-size:22px}
-.tdiscount-keys{
+.ttenkey{
   display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 1px;
-  width:min(54vw,208px);margin-left:auto;align-content:start;
+  width:min(62vw,240px);margin-inline:auto;align-content:start;
+}
+@media (min-width:600px){
+  .ttenkey{width:260px;margin-left:auto;margin-right:0}
 }
 /* C02AA_T数字キー55x48の比率。横ピッチ56（隙間1）・縦ピッチ48（隙間0） */
-.tdkey{aspect-ratio:55/48;min-height:0;font-size:22px;font-family:var(--font)}
+.tdkey{aspect-ratio:55/48;min-height:0;font-size:22px;font-family:var(--font-dot)}
 .tdiscount-value{background:var(--selected-bg);color:#000}
 .tdkey-fn{font-size:18px}
 @media (min-width:900px){
-  .tdiscount-keys{width:280px}
+  .ttenkey{width:280px}
   .tdkey{font-size:24px}
   .tdkey-fn{font-size:20px}
 }

@@ -1,6 +1,6 @@
 // 自前UIコンポーネント（E233系TIMSモニタ再現）。MUI/Emotionは使わない。
 // 見た目は tims.css の単色ベベルボタン・スレート地・黒帯で構成する。
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 /**
  * exeの_Blinkは押下ボタン自体の点滅ではない。選択肢を押すと設定ボタン
@@ -621,16 +621,64 @@ export function ToggleButton(
 }
 
 /**
- * 金額テンキー（exe C08AA案内簡易設定の踏襲、2026-12-13 Ogawa指示）:
- * exeは上部に黒パネル（patternPanel 73,103・587x116、ラベル「パターン番号」
- * ＋値欄patternBox 247,148・60x25白文字）、下部にキーパネル
- * （panel 73,276・661x61）で54x43キー（ピッチ54、隙間なし）を
- * １〜０＋←→の1段に並べ、エラーは固定位置の赤帯errorLabel
- * （490,360・306x18、赤30地/白215文字）に出るためキーは動かない。
- * 金額用に数字キー＋00＋←（1文字消去）＋訂正（全消去）へ置き換え、
- * 数字キーは都営10-300形行先設定（C02AA_T）同様の全角表記、入力値欄は黄色地。
- * PC幅はexe同様の1段ストリップ、スマホは7列×2段に折る。
- * キーは通常ベベルボタン（押下で凹み、ビープはボタン共通処理）。
+ * SettingScreen内のテンキー「確定」配線用。AmountKeypadに onConfirm が
+ * 無い場合は、SettingScreenの設定動作（閉じてonSet）を確定キーで実行する。
+ */
+const SettingConfirmContext = createContext<{ confirm: () => void; disabled?: boolean } | null>(null);
+
+/**
+ * 共通テンキー（2026-12-27 Ogawa指示で全画面統一）:
+ * 都営10-300形行先設定（C02AA_T）の数字キー移植（55x48比率・全角数字）で
+ * 3列×4行（１-９／左下「訂正」=全消去／中央０／右下「確定」）。
+ * 00キー・←キーは無い。確定は遷移系（凹み→戻り→遷移の待ち）、
+ * 数字入力は即時。配置はCSS側（スマホ中央、タブレット/PC右寄せ、下寄せ）。
+ */
+export function TenKey(
+  props: {
+    disabled?: boolean;
+    confirmDisabled?: boolean;
+    ariaLabel?: string;
+    onDigit: (d: string) => void;
+    onClear: () => void;
+    onConfirm?: () => void;
+  },
+) {
+  const press = usePressTransition();
+  const keys: { text: string; aria: string; act: () => void; cls?: string; disabled?: boolean }[] = [
+    ...['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => ({
+      text: '０１２３４５６７８９'[Number(d)], aria: d, act: () => props.onDigit(d),
+    })),
+    { text: '訂正', aria: '訂正（入力クリア）', act: props.onClear, cls: 'tdkey-fn' },
+    { text: '０', aria: '0', act: () => props.onDigit('0') },
+    {
+      text: '確定', aria: '確定',
+      act: () => { if (props.onConfirm) press.run(props.onConfirm); },
+      cls: ['tdkey-fn', props.confirmDisabled ? '' : 'tbtn-set-blink', press.pressed ? 'tbtn-pressed' : ''].join(' '),
+      disabled: props.confirmDisabled,
+    },
+  ];
+  return (
+    <div className="ttenkey" role="group" aria-label={props.ariaLabel ?? 'テンキー'}>
+      {keys.map((k) => (
+        <button
+          key={k.text}
+          type="button"
+          className={['tbtn', 'tkey', 'tdkey', k.cls ?? ''].join(' ')}
+          aria-label={k.aria}
+          aria-disabled={props.disabled || k.disabled || undefined}
+          onClick={() => { if (!props.disabled && !k.disabled) k.act(); }}
+        >
+          {k.text}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * 金額・数量等の数値入力（値欄＋共通テンキー）。
+ * 値欄は黄色地（C02AA_Tの入力値欄）。確定キーは画面側の
+ * 設定/次へ動作（onConfirm）と同等で、操作段のボタンも併存する。
  */
 export function AmountKeypad(
   props: {
@@ -640,24 +688,16 @@ export function AmountKeypad(
     /** 値欄の表示形式（省略時は3桁区切り。日付など） */
     formatValue?: (value: number) => string;
     onChange: (value: number) => void;
+    onConfirm?: () => void;
+    confirmDisabled?: boolean;
   },
 ) {
+  const settingConfirm = useContext(SettingConfirmContext);
   const MAX = 99999999; // 8桁まで
   const append = (digits: string) => {
     const next = Number(`${props.value || ''}${digits}`);
     if (next <= MAX) props.onChange(next);
   };
-  const keys: { text: string; aria: string; act: () => void; cls?: string }[] = [
-    ...['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'].map((d) => ({
-      text: '０１２３４５６７８９'[Number(d)], aria: d, act: () => append(d),
-    })),
-    { text: '００', aria: '00', act: () => append('00') },
-    {
-      text: '←', aria: '1文字消去',
-      act: () => props.onChange(Math.trunc(props.value / 10)),
-    },
-    { text: '訂正', aria: '訂正（入力クリア）', act: () => props.onChange(0), cls: 'tkey-clear' },
-  ];
   return (
     <div className="tkeypad">
       <div className="tkeypad-panel">
@@ -666,24 +706,17 @@ export function AmountKeypad(
           {props.formatValue ? props.formatValue(props.value) : props.value.toLocaleString()}{props.unit ?? '円'}
         </span>
       </div>
-      <div className="tkeypad-keys">
-        {keys.map((k) => (
-          <button
-            key={k.text}
-            type="button"
-            className={['tbtn', 'tkey', k.cls ?? ''].join(' ')}
-            aria-label={k.aria}
-            aria-disabled={props.disabled || undefined}
-            onClick={() => { if (!props.disabled) k.act(); }}
-          >
-            {k.text}
-          </button>
-        ))}
-      </div>
+      <TenKey
+        disabled={props.disabled}
+        confirmDisabled={props.confirmDisabled ?? (props.onConfirm ? undefined : settingConfirm?.disabled)}
+        ariaLabel={`${props.label}テンキー`}
+        onDigit={append}
+        onClear={() => props.onChange(0)}
+        onConfirm={props.onConfirm ?? settingConfirm?.confirm}
+      />
     </div>
   );
 }
-
 export function FormControl(
   props: CommonProps & { fullWidth?: boolean; size?: string; disabled?: boolean },
 ) {
@@ -867,7 +900,14 @@ export function SettingScreen(
         <span className="ttitle">{props.title}</span>
       </div>
       <div className={['tsetting-screen-body', props.bodyClassName ?? ''].join(' ')}>
-        {props.children}
+        <SettingConfirmContext.Provider
+          value={{
+            confirm: () => { if (!props.setDisabled) { close(); props.onSet(); } },
+            disabled: props.setDisabled,
+          }}
+        >
+          {props.children}
+        </SettingConfirmContext.Provider>
       </div>
       {props.note && <ScreenNote>{props.note}</ScreenNote>}
       <ConfirmGuide action="設定" />
@@ -1162,7 +1202,7 @@ export function PriceField(
           <span className="ttitle">{props.title ?? props.label}</span>
         </div>
         <div className="tprice-keypad-body">
-          <AmountKeypad label={props.label} value={pending} onChange={setPending} />
+          <AmountKeypad label={props.label} value={pending} onChange={setPending} onConfirm={() => { close(); props.onChange(pending); }} />
         </div>
         <ConfirmGuide action="設定" />
         <div className="toperation-row">
