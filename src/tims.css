@@ -1182,23 +1182,40 @@ table.tsummary-compact th,table.tsummary-compact td{height:24px;padding:1px 6px;
 /* ゲスト制限で消したボタン: 場所だけ残してレイアウトを変えない */
 .tguest-hidden{visibility:hidden!important;pointer-events:none!important}
 
-/* 値引き入力（C01AE）: 小計/値引き/合計表＋電話式3列×4行テンキー
-   （1-9／訂正・0・確定）。キーは既存ベベルボタンのまま配置のみ変更 */
+/* 値引き選択（C01AE）: ユーザー選択式のコンパクトな選択ボタン格子。
+   適用中は黄色く沈み、取消ボタンが右に付く */
+.tdiscount-select-grid{
+  display:grid;grid-template-columns:minmax(0,1fr);gap:8px;
+  align-content:start;flex:1;min-height:0;overflow:hidden;
+}
+.tdiscount-select-cell{display:flex;flex-direction:row;align-items:center;gap:8px;height:56px;min-width:0}
+.tdiscount-choice{flex:1;height:56px;min-height:56px;align-items:flex-start;justify-content:center;text-align:left;padding:8px 10px}
+.tdiscount-cancel-btn{flex-shrink:0;min-width:64px;height:46px;min-height:46px}
+@media (min-width:600px){
+  .tdiscount-select-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (min-width:900px){
+  .tdiscount-select-grid{grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr))}
+}
+/* 値引き入力（C01AF）: 表示表＋電話式3列×4行テンキー（1-9／訂正・0・確定）。
+   テンキーはexe C02AA_T同様に右側へ寄せ、キー寸法は55x48比率のまま
+   スマホ幅で1キー約65px級に抑える。右下「確定」と操作段左の「戻る」は
+   対角に離れ、誤タップしにくい */
 .tdiscount-layout{display:flex;flex-direction:column;gap:10px;flex:1;min-height:0;height:100%}
 .tdiscount-table th{width:40%}
 .tdiscount-value{font-family:var(--font-dot);font-size:22px}
 .tdiscount-keys{
   display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 1px;
-  width:min(100%,340px);margin:0 auto;align-content:start;
+  width:min(54vw,208px);margin-left:auto;align-content:start;
 }
 /* C02AA_T数字キー55x48の比率。横ピッチ56（隙間1）・縦ピッチ48（隙間0） */
-.tdkey{aspect-ratio:55/48;min-height:48px;font-size:24px;font-family:var(--font)}
+.tdkey{aspect-ratio:55/48;min-height:0;font-size:22px;font-family:var(--font)}
 .tdiscount-value{background:var(--selected-bg);color:#000}
-.tdkey-fn{font-size:20px}
+.tdkey-fn{font-size:18px}
 @media (min-width:900px){
-  .tdiscount-keys{width:min(100%,420px)}
-  .tdkey{font-size:28px}
-  .tdkey-fn{font-size:22px}
+  .tdiscount-keys{width:280px}
+  .tdkey{font-size:24px}
+  .tdkey-fn{font-size:20px}
 }
 
 /* 会計確認内の値引き選択・入力は全画面として重ねる */

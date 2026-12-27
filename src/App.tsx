@@ -1330,7 +1330,6 @@ function DiscountSelectScreen(props: {
   onRemove: (discountId: string) => void;
 }) {
   const pager = usePager(props.defs.length, 64);
-  const press = usePressTransition();
   return (
     <FullScreen code="C01AE" title="値引き選択" trackDirty={false} onClose={props.onClose}>
       <ScreenBody>
@@ -1340,70 +1339,52 @@ function DiscountSelectScreen(props: {
             名前と適用対象商品を登録してください。
           </ScreenNote>
         ) : (
-          <div className="ttable-wrap tconfirm-wrap" ref={pager.ref}>
-            <table className="ttable tconfirm-table">
-              <thead>
-                <tr>
-                  <th>値引き</th>
-                  <th>適用対象</th>
-                  <th className="num col-confirm-amount">適用額</th>
-                  <th className="ctr col-confirm-action">操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {props.defs.slice(pager.start, pager.end).map((def) => {
-                  const idx = props.applied.findIndex((d) => d.discountId === def.id);
-                  const applied = idx >= 0 ? props.applied[idx] : null;
-                  return (
-                    <tr
-                      key={def.id}
-                      className="tconfirm-row"
-                      onClick={() => press.run(() => props.onSelect(def))}
+          <div className="tdiscount-select-grid" ref={pager.ref}>
+            {props.defs.slice(pager.start, pager.end).map((def) => {
+              const idx = props.applied.findIndex((d) => d.discountId === def.id);
+              const applied = idx >= 0 ? props.applied[idx] : null;
+              const appliedAmount = props.appliedAmounts[idx] ?? 0;
+              return (
+                <div key={def.id} className="tdiscount-select-cell">
+                  <Button
+                    className={applied ? 'tchoice-btn tdiscount-choice tbtn-selected' : 'tchoice-btn tdiscount-choice'}
+                    aria-pressed={Boolean(applied)}
+                    aria-label={applied ? `${def.name}（適用中 -${yen(appliedAmount)}）金額を変更` : `${def.name}を選択して金額入力`}
+                    onClick={() => props.onSelect(def)}
+                  >
+                    <span>{def.name}</span>
+                    <span className="tchoice-sub">
+                      {applied
+                        ? `適用中 -${yen(appliedAmount)}${applied.amount !== appliedAmount ? `（入力${yen(applied.amount)}）` : ''}・${discountTargetLabel(def, props.items)}`
+                        : discountTargetLabel(def, props.items)}
+                    </span>
+                  </Button>
+                  {applied && (
+                    <Button
+                      size="small"
+                      className="tbtn-immediate tdiscount-cancel-btn"
+                      color="error"
+                      aria-label={`${def.name}の適用を取り消す`}
+                      onClick={() => props.onRemove(def.id)}
                     >
-                      <td><span className="tcart-name">{def.name}</span></td>
-                      <td>
-                        <span className="tcart-recipient">
-                          {discountTargetLabel(def, props.items)}
-                        </span>
-                      </td>
-                      <td className="num">
-                        {applied
-                          ? `-${yen(props.appliedAmounts[idx] ?? 0)}${
-                              applied.amount !== (props.appliedAmounts[idx] ?? 0)
-                                ? `（入力${yen(applied.amount)}）`
-                                : ''
-                            }`
-                          : '未適用'}
-                      </td>
-                      <td className="ctr">
-                        {applied ? (
-                          <Button
-                            size="small"
-                            className="tbtn-immediate"
-                            color="error"
-                            aria-label={`${def.name}の適用を取り消す`}
-                            onClick={(e: React.MouseEvent) => {
-                              e.stopPropagation();
-                              props.onRemove(def.id);
-                            }}
-                          >
-                            取消
-                          </Button>
-                        ) : null}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                      取消
+                    </Button>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </ScreenBody>
-      <ScreenNote>値引きを押すと金額入力へ進みます。複数適用できます。</ScreenNote>
-      <ConfirmGuide verb="内容を確認後" action="戻る" />
+      <ScreenNote>値引きを押すと金額入力へ進みます。複数適用できます。適用中は黄色表示で、「取消」で外せます。</ScreenNote>
+      <ConfirmGuide verb="内容を確認後" action="確定" />
       <ScreenActions className="toperation-compact">
         <Button onClick={props.onClose}>戻る</Button>
         <PageNav pager={pager} />
+        <Box sx={{ flex: 1 }} />
+        <Button variant="contained" className="tbtn-set-blink" onClick={props.onClose}>
+          確定
+        </Button>
       </ScreenActions>
     </FullScreen>
   );
@@ -1625,6 +1606,7 @@ function DiscountScreen(props: {
 }) {
   const [value, setValue] = useState(props.initial);
   const payable = Math.max(0, props.subtotal - value);
+  const press = usePressTransition();
   const over = value > props.subtotal;
   const append = (d: string) => {
     setValue((v) => {
@@ -1636,7 +1618,7 @@ function DiscountScreen(props: {
     const onKey = (e: KeyboardEvent) => {
       if (/^[0-9]$/.test(e.key)) append(e.key);
       else if (e.key === 'Backspace') setValue((v) => Math.trunc(v / 10));
-      else if (e.key === 'Enter') props.onSet(value);
+      else if (e.key === 'Enter') press.run(() => props.onSet(value));
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -1650,7 +1632,8 @@ function DiscountScreen(props: {
     { text: '０', aria: '0', act: () => append('0') },
     {
       text: '確定', aria: '確定',
-      act: () => props.onSet(value),
+      // 確定は遷移系: 凹み→戻り→遷移の待ちを適用（数字入力は即時のまま）
+      act: () => press.run(() => props.onSet(value)),
       cls: 'tdkey-fn tbtn-set-blink',
     },
   ];
@@ -1683,7 +1666,7 @@ function DiscountScreen(props: {
               <button
                 key={k.text}
                 type="button"
-                className={['tbtn', 'tkey', 'tdkey', k.cls ?? ''].join(' ')}
+                className={['tbtn', 'tkey', 'tdkey', k.cls ?? '', k.text === '確定' && press.pressed ? 'tbtn-pressed' : ''].join(' ')}
                 aria-label={k.aria}
                 onClick={k.act}
               >
@@ -1704,6 +1687,14 @@ function DiscountScreen(props: {
       </div>
       <ScreenActions>
         <Button onClick={props.onClose}>戻る</Button>
+        <Box sx={{ flex: 1 }} />
+        <Button
+          variant="contained"
+          className="tbtn-set-blink"
+          onClick={() => props.onSet(value)}
+        >
+          確定
+        </Button>
       </ScreenActions>
     </FullScreen>
   );
@@ -5801,6 +5792,8 @@ export default function App() {
         'sub',
         checkoutOpen ? 'checkout' : '',
         confirmOpen ? 'confirm' : '',
+        discountSelectOpen ? 'discount-select' : '',
+        discountEditDef ? `discount-input-${discountEditDef.id}` : '',
         changeResult ? 'change' : '',
         reserveOpen ? 'reserve' : '',
         withdrawOpen ? 'withdraw' : '',

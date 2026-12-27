@@ -166,12 +166,18 @@ export function ScanTransition(props: {
   useEffect(() => {
     const node = contentRef.current;
     if (!node) return;
-    const markerOf = () =>
-      node.querySelector('.tselect-screen')
-        ? 'select'
-        : node.querySelector('[data-scan-screen]')
-          ? 'discard'
-          : '';
+    const markerOf = () => {
+      // 入れ子全画面（会計確認内の値引き選択・入力等）の開閉・差し替えも
+      // 画面遷移として拾う。最外の全画面は screenKey 側で拾うため除く
+      const nested = Array.from(node.querySelectorAll('[data-fullscreen]'))
+        .slice(1)
+        .map((el) => el.getAttribute('data-fullscreen') ?? '')
+        .join('/');
+      const parts = [nested];
+      if (node.querySelector('.tselect-screen')) parts.push('select');
+      if (node.querySelector('[data-scan-screen]')) parts.push('discard');
+      return parts.join(':');
+    };
     markerRef.current = markerOf();
     const observer = new MutationObserver(() => {
       const marker = markerOf();
