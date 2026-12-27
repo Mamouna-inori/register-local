@@ -897,7 +897,7 @@ export function SettingScreen(
   return (
     <div className="tselect-screen" role="dialog" aria-label={props.title}>
       <div className="tselect-title-row">
-        <span className="tselect-code">{props.code ?? 'C07AB'}</span>
+        <span className="tselect-code" data-halfwidth>{props.code ?? 'C07AB'}</span>
         <span className="ttitle">{props.title}</span>
       </div>
       <div className={['tsetting-screen-body', props.bodyClassName ?? ''].join(' ')}>
@@ -1027,7 +1027,7 @@ export function Select(
     return (
       <div className="tselect-screen" role="dialog" aria-label={props.title ?? props.label}>
         <div className="tselect-title-row">
-          <span className="tselect-code">{props.code ?? 'C07AA'}</span>
+          <span className="tselect-code" data-halfwidth>{props.code ?? 'C07AA'}</span>
           <span className="ttitle">{props.title ?? props.label ?? '選択'}</span>
         </div>
         <div className="tselect-screen-body" ref={pager.ref}>
@@ -1199,7 +1199,7 @@ export function PriceField(
     return (
       <div className="tselect-screen" role="dialog" aria-label={props.title ?? props.label}>
         <div className="tselect-title-row">
-          <span className="tselect-code">{props.code ?? 'C07AB'}</span>
+          <span className="tselect-code" data-halfwidth>{props.code ?? 'C07AB'}</span>
           <span className="ttitle">{props.title ?? props.label}</span>
         </div>
         <div className="tprice-keypad-body">
@@ -1618,7 +1618,7 @@ export function PageNav(props: { pager: Pager }) {
 
 
 /**
- * 画面表示の数字を全て全角にする（2026-12-27 Ogawa指示）。
+ * 画面表示の英数字を全て全角にする（画面コードはdata-halfwidthで半角維持。2026-12-27 Ogawa指示）。
  * 金額等の共通整形（yen/fwDigits）を通らない個別表示（数量・時刻・画面コード・
  * 注記中の数字・名称中の数字等）の漏れを防ぐため、表示テキストノードを
  * MutationObserverで一括変換する。入力欄・接続コード（textarea）・URLを含む
@@ -1632,7 +1632,7 @@ export function installFullWidthDigits(root: HTMLElement): void {
       if (!parent || skipTags.has(parent.tagName)) return;
       if (parent.closest('[data-halfwidth]')) return;
       const text = node.nodeValue ?? '';
-      if (!/[0-9]/.test(text) || /https?:\/\//.test(text)) return;
+      if (!/[0-9A-Za-z]/.test(text) || /https?:\/\//.test(text)) return;
       node.nodeValue = fwDigits(text);
       return;
     }

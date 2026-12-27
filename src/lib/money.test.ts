@@ -203,8 +203,8 @@ describe('精算配分の2000円札バランス', () => {
 
 
 describe('全角数字表示', () => {
-  it('fwDigitsは数字のみ全角化し、カンマ・小数点・英字はそのまま', () => {
-    expect(fwDigits('C01AF 12,345.6')).toBe('C０１AF １２,３４５.６');
+  it('fwDigitsは英数字を全角化し、カンマ・小数点はそのまま', () => {
+    expect(fwDigits('C01AF 12,345.6 Labo')).toBe('Ｃ０１ＡＦ １２,３４５.６ Ｌａｂｏ');
     expect(fwDigits(2026)).toBe('２０２６');
     expect(fwDigits('数字なし')).toBe('数字なし');
   });

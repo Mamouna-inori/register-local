@@ -388,11 +388,11 @@ export function addCounts(a: Counts, b: Counts, sign = 1): Counts {
 }
 
 /**
- * 画面表示用に半角数字を全角数字へ変換する（2026-12-27 Ogawa指示「数字全部全角」）。
- * カンマ・小数点・英字はそのまま。データ・保存値・CSV・接続コードには使わない。
+ * 画面表示用に半角英数字を全角へ変換する（2026-12-27 Ogawa指示「数字全部全角」「アルファベットも全角」）。
+ * カンマ・小数点等の記号はそのまま。データ・保存値・CSV・接続コードには使わない。
  */
 export function fwDigits(s: string | number): string {
-  return String(s).replace(/[0-9]/g, (c) => '０１２３４５６７８９'[Number(c)]);
+  return String(s).replace(/[0-9A-Za-z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xFEE0));
 }
 
 export function yen(n: number): string {
