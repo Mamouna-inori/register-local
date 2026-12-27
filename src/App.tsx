@@ -352,10 +352,14 @@ function FullScreen(props: {
   return (
     <Box
       ref={rootRef}
+      data-fullscreen={props.code}
       sx={{ height: '100%', minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}
       onClickCapture={(e: React.MouseEvent) => {
         const btn = (e.target as HTMLElement).closest('button');
         if (!btn) return;
+        // 入れ子の全画面（会計確認内の値引き選択・入力等）のボタンは
+        // 内側の画面が処理する。外側が「戻る」を横取りして閉じない
+        if (btn.closest('[data-fullscreen]') !== rootRef.current) return;
         // 全画面選択（Select置換）内のボタンは選択画面自身が処理する
         if (btn.closest('.tselect-screen')) return;
         const label = (btn.textContent ?? '').trim();
@@ -1294,7 +1298,9 @@ function CartConfirmScreen(props: {
         </Button>
       </ScreenActions>
       {props.qtyScreen}
-      {props.discountScreen}
+      {props.discountScreen && (
+        <div className="tdiscount-overlay">{props.discountScreen}</div>
+      )}
     </FullScreen>
   );
 }
