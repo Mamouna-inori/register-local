@@ -127,6 +127,7 @@ const SCREEN_CODES = {
   event: 'D00AA',    // イベント選択
   register: 'D01AB', // レジ
   items: 'C07AA',    // 商品
+  discounts: 'C07AH', // 値引き一覧（独立画面）
   cash: 'C08AA',     // レジ金
   history: 'S00AA',  // 履歴
   summary: 'D01AA',  // 集計・精算
@@ -139,6 +140,7 @@ const SCREEN_TITLES = {
   event: 'イベント選択',
   register: 'レジ',
   items: '商品',
+  discounts: '値引き',
   cash: 'レジ金',
   history: '履歴',
   summary: '集計・精算',
@@ -1311,7 +1313,7 @@ function discountTargetLabel(def: Item, items: Item[]): string {
   const ids = def.discountItemIds ?? [];
   if (ids.length === 0) return '全商品';
   const names = ids.map((id) => items.find((i) => i.id === id)?.name ?? '（不明）');
-  return names.join('・');
+  return `特定の商品のみ（${ids.length}件）: ${names.join('・')}`;
 }
 
 /**
@@ -1334,7 +1336,7 @@ function DiscountSelectScreen(props: {
       <ScreenBody>
         {props.defs.length === 0 ? (
           <ScreenNote>
-            値引きが登録されていません。商品画面の「＋ 値引きを登録」から、
+            値引きが登録されていません。メニューの「値引き」画面から、
             名前と適用対象商品を登録してください。
           </ScreenNote>
         ) : (
@@ -1427,17 +1429,30 @@ function DiscountDefScreen(props: {
     props.initial?.discountItemIds ?? [],
   );
   const [openTargets, setOpenTargets] = useState(false);
+  const [pendingAll, setPendingAll] = useState(true);
   const [pendingIds, setPendingIds] = useState<string[]>([]);
   const candidates = props.items.filter(
     (i) => !i.archived || targetIds.includes(i.id),
   );
-  const pager = usePager(candidates.length, 52, { reservedHeight: 26 });
+  // 実測域は頒布物テーブル側（残り高さいっぱい）、行高は案内設定行に合わせる
+  const pager = usePager(candidates.length, 52);
   const valid = name.trim().length > 0 && (allItems || targetIds.length > 0);
+  const targetNames = targetIds
+    .map((id) => props.items.find((i) => i.id === id)?.name ?? '（不明）');
   const targetSummary = allItems
     ? '全商品'
-    : targetIds
-        .map((id) => props.items.find((i) => i.id === id)?.name ?? '（不明）')
-        .join('・') || '未選択';
+    : `特定の商品のみ（${targetIds.length}件）: ${targetNames.join('・') || '未選択'}`;
+  const pendingNames = pendingIds
+    .map((id) => props.items.find((i) => i.id === id)?.name ?? '（不明）');
+  const pendingNote = pendingAll
+    ? `全商品（全${candidates.length}件）が対象です`
+    : pendingIds.length === 0
+      ? `対象にする商品を選んでください`
+      : `対象（${pendingIds.length}件）: ${
+          pendingNames.length <= 3
+            ? pendingNames.join('・')
+            : `${pendingNames.slice(0, 2).join('・')}・他${pendingNames.length - 2}件`
+        }`;
   return (
     <FullScreen code="C07AG" title="値引き管理" onClose={props.onClose}>
       <ScreenBody>
@@ -1453,6 +1468,7 @@ function DiscountDefScreen(props: {
               label="適用対象"
               value={targetSummary}
               onOpen={() => {
+                setPendingAll(allItems);
                 setPendingIds(allItems ? [] : [...targetIds]);
                 setOpenTargets(true);
               }}
@@ -1491,47 +1507,97 @@ function DiscountDefScreen(props: {
         <SettingScreen
           code="C07AG"
           title="適用対象設定"
-          note={pendingIds.length === 0
-            ? '未選択の場合は全商品が対象になります'
-            : `${pendingIds.length}件の商品が対象です`}
+          note={pendingNote}
+          setDisabled={!pendingAll && pendingIds.length === 0}
           actionsLeft={<PageNav pager={pager} />}
           onClose={() => setOpenTargets(false)}
           onSet={() => {
-            setAllItems(pendingIds.length === 0);
-            setTargetIds(pendingIds);
+            setAllItems(pendingAll);
+            setTargetIds(pendingAll ? [] : pendingIds);
           }}
         >
-          <div className="ttable-wrap tconfirm-wrap" ref={pager.ref}>
-            <table className="ttable tconfirm-table">
-              <thead>
-                <tr><th>商品</th><th className="num col-confirm-price">単価</th></tr>
-              </thead>
-              <tbody>
-                {candidates.slice(pager.start, pager.end).map((item) => {
-                  const selected = pendingIds.includes(item.id);
-                  return (
-                    <tr
-                      key={item.id}
-                      className={selected ? 'tset-selected tconfirm-row' : 'tconfirm-row'}
-                      aria-pressed={selected}
-                      onClick={() => setPendingIds((prev) =>
-                        selected ? prev.filter((id) => id !== item.id) : [...prev, item.id],
-                      )}
-                    >
-                      <td>
-                        <span className="tcart-name">
-                          {item.name}{item.archived ? '（アーカイブ済み）' : ''}
+          <div className="tsetting-table-wrap">
+            <div className="tsetting-table">
+              <div className="tsetting-row">
+                <div className="tsetting-btncell">
+                  <Button
+                    className={pendingAll ? 'tsetting-label tbtn-immediate tbtn-selected' : 'tsetting-label tbtn-immediate'}
+                    aria-pressed={pendingAll}
+                    aria-label="全商品を選択"
+                    onClick={() => setPendingAll(true)}
+                  >
+                    選択
+                  </Button>
+                </div>
+                <div className="tsetting-value">
+                  <div className={pendingAll ? 'tsetting-value-inner tdiscount-target-value-selected' : 'tsetting-value-inner'}>
+                    <span className="tsetting-value-text">全商品</span>
+                    <span className="tdiscount-target-state">{pendingAll ? '対象' : '対象外'}</span>
+                  </div>
+                </div>
+              </div>
+              <div className="tsetting-row">
+                <div className="tsetting-btncell">
+                  <Button
+                    className={!pendingAll ? 'tsetting-label tbtn-immediate tbtn-selected' : 'tsetting-label tbtn-immediate'}
+                    aria-pressed={!pendingAll}
+                    aria-label="特定の商品のみを選択"
+                    onClick={() => setPendingAll(false)}
+                  >
+                    選択
+                  </Button>
+                </div>
+                <div className="tsetting-value">
+                  <div className={!pendingAll ? 'tsetting-value-inner tdiscount-target-value-selected' : 'tsetting-value-inner'}>
+                    <span className="tsetting-value-text">特定の商品のみ（{pendingIds.length}件選択中）</span>
+                    <span className="tdiscount-target-state">{!pendingAll ? '対象' : '対象外'}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div className="tsetting-table-wrap" ref={pager.ref} style={{ overflow: 'hidden', flex: 1, minHeight: 0 }}>
+            <div className="tsetting-table">
+              {candidates.slice(pager.start, pager.end).map((item) => {
+                const selected = !pendingAll && pendingIds.includes(item.id);
+                return (
+                  <div className="tsetting-row" key={item.id}>
+                    <div className="tsetting-btncell">
+                      <Button
+                        className={selected ? 'tsetting-label tbtn-immediate tbtn-selected' : 'tsetting-label tbtn-immediate'}
+                        aria-pressed={selected}
+                        aria-label={`${item.name}を対象に選択`}
+                        disabled={pendingAll}
+                        onClick={() => setPendingIds((prev) =>
+                          selected ? prev.filter((id) => id !== item.id) : [...prev, item.id],
+                        )}
+                      >
+                        選択
+                      </Button>
+                    </div>
+                    <div className="tsetting-value">
+                      <div className={selected ? 'tsetting-value-inner tdiscount-target-value-selected' : 'tsetting-value-inner'}>
+                        <span className="tsetting-value-text">
+                          {item.name}{item.archived ? '（アーカイブ済み）' : ''}（{yen(item.price)}）
                         </span>
-                      </td>
-                      <td className="num">{yen(item.price)}</td>
-                    </tr>
-                  );
-                })}
-                {candidates.length === 0 && (
-                  <tr><td colSpan={2}>商品がありません。先に商品を登録してください。</td></tr>
-                )}
-              </tbody>
-            </table>
+                        <span className="tdiscount-target-state">
+                          {pendingAll ? '全件対象' : selected ? '対象' : '対象外'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+              {candidates.length === 0 && (
+                <div className="tsetting-row">
+                  <div className="tsetting-value">
+                    <div className="tsetting-value-inner">
+                      <span className="tsetting-value-text">商品がありません。先に商品を登録してください。</span>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </SettingScreen>
       )}
@@ -1543,7 +1609,9 @@ function DiscountDefScreen(props: {
  * 値引き入力画面（C01AF）。会計確認から開き、任意額の値引きを入力する。
  * ゆかいな支払い方法（エナドリ払い・BOOTH払い等の換算額）に対応するため
  * 小計を超える入力も確定でき、支払金額は0円で止まる（釣銭は出ない）。
- * テンキーは電話式3列×4行（1-9／訂正・0・確定、Ogawa指定配置）。
+ * テンキーは都営10-300形行先設定（C02AA_T）の数字キー移植
+ * （55x48キー・横ピッチ56・全角数字・入力値欄は黄色地）で、配置は
+ * Ogawa指定の3列×4行（1-9／訂正・0・確定）。
  * 訂正は入力クリア。戻るは未確定入力の破棄確認（FullScreen標準）を通る。
  */
 function DiscountScreen(props: {
@@ -1576,10 +1644,10 @@ function DiscountScreen(props: {
   }, [value]);
   const keys: { text: string; aria: string; act: () => void; cls?: string }[] = [
     ...['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => ({
-      text: d, aria: d, act: () => append(d),
+      text: '０１２３４５６７８９'[Number(d)], aria: d, act: () => append(d),
     })),
     { text: '訂正', aria: '訂正（入力クリア）', act: () => setValue(0), cls: 'tdkey-fn' },
-    { text: '0', aria: '0', act: () => append('0') },
+    { text: '０', aria: '0', act: () => append('0') },
     {
       text: '確定', aria: '確定',
       act: () => props.onSet(value),
@@ -3690,7 +3758,7 @@ function PeerScreen(props: { origin: PeerOrigin; onClose: () => void; onNotice: 
 // ---------------- 本体 ----------------
 
 type SetupStep = 'mode' | 'user' | 'event' | null;
-type TabId = 'menu' | 'register' | 'items' | 'cash' | 'history' | 'summary';
+type TabId = 'menu' | 'register' | 'items' | 'discounts' | 'cash' | 'history' | 'summary';
 
 export default function App() {
   useStoreTick();
@@ -3775,6 +3843,7 @@ export default function App() {
     selectAfter: boolean;
   } | null>(null);
   const [showArchived, setShowArchived] = useState(false);
+  const [showArchivedDiscounts, setShowArchivedDiscounts] = useState(false);
   const [modeAddOpen, setModeAddOpen] = useState(false);
   // 端末連携の入口（初期選択／メニュー）。nullで閉じている。
   // 初期選択から開いた場合は親機モードを選べない。
@@ -4044,8 +4113,12 @@ export default function App() {
     },
   );
   const itemsPager = usePager(
-    [...eventData.items, ...eventData.discounts].filter((i) => showArchived || !i.archived).length,
+    eventData.items.filter((i) => showArchived || !i.archived).length,
     64, // 実測域は見出し行の下なので予約なし
+  );
+  const discountsPager = usePager(
+    eventData.discounts.filter((i) => showArchivedDiscounts || !i.archived).length,
+    64,
   );
   const historyPager = usePager(eventData.entries.length, 64); // 実測域は見出し行の下
   const cashPager = usePager(users.length, 64, { reservedHeight: 26 });
@@ -4286,9 +4359,9 @@ export default function App() {
   // 可能: レジ打ち・履歴閲覧・端末連携・イベント選択・集計閲覧。
   useEffect(() => {
     if (!isGuest) return;
-    if (tab === 'items' || tab === 'cash') setTab('menu');
+    if (tab === 'items' || tab === 'discounts' || tab === 'cash') setTab('menu');
     setReserveOpen(false); setWithdrawOpen(false); setAdjustOpen(false);
-    setTransferOpen(false); setSettlementPay(null); setItemScreen(null);
+    setTransferOpen(false); setSettlementPay(null); setItemScreen(null); setDiscountDefScreen(null);
     setEventScreenOpen(false); setCancelTarget(null);
     setUserManageOpen(false); setUserNameScreen(null);
     setModeAddOpen(false);
@@ -4470,8 +4543,7 @@ export default function App() {
 
   // ---------- メイン画面 ----------
   const visibleItems = eventData.items.filter((i) => showArchived || !i.archived);
-  const visibleDiscounts = eventData.discounts.filter((i) => showArchived || !i.archived);
-  const visibleCatalog = [...visibleItems, ...visibleDiscounts];
+  const visibleDiscounts = eventData.discounts.filter((i) => showArchivedDiscounts || !i.archived);
 
   const confirmSetup = () => {
     if (effectiveStep === 'mode' && pendingMode) {
@@ -4751,6 +4823,7 @@ export default function App() {
             {([
               { label: 'レジ', onClick: () => setTab('register') },
               { label: '商品', guestHidden: true, onClick: () => setTab('items') },
+              { label: '値引き', guestHidden: true, onClick: () => setTab('discounts') },
               { label: 'レジ金', guestHidden: true, onClick: () => setTab('cash') },
               { label: '履歴', onClick: () => setTab('history') },
               { label: '集計・精算', onClick: () => { summaryPagerRaw.setPage(0); setTab('summary'); } },
@@ -4861,10 +4934,10 @@ export default function App() {
             <div className="tlist-head"><span style={{ flex: 1 }}>商品</span><span>操作</span></div>
             <Box ref={itemsPager.ref} className="tpaged-list">
             <List className="trows-64">
-              {visibleCatalog.length === 0 && (
+              {visibleItems.length === 0 && (
                 <ListItem><ListItemText primary="商品未登録　商品画面から登録してください" /></ListItem>
               )}
-              {visibleCatalog.slice(itemsPager.start, itemsPager.end).map((item) => {
+              {visibleItems.slice(itemsPager.start, itemsPager.end).map((item) => {
                 const remaining = remainingStock(item, agg, eventData.items);
                 const sold = agg.items[item.id];
                 const componentNames = isSetItem(item)
@@ -4879,7 +4952,7 @@ export default function App() {
                     divider
                     secondaryAction={
                       <Stack direction="row">
-                        <IconButton transition className="tedit-btn" aria-label={`${item.name}を編集`} onClick={() => isDiscountItem(item) ? setDiscountDefScreen(item) : setItemScreen(item)}><EditIcon /></IconButton>
+                        <IconButton transition className="tedit-btn" aria-label={`${item.name}を編集`} onClick={() => setItemScreen(item)}><EditIcon /></IconButton>
                         <Button
                           size="small"
                           onClick={() => {
@@ -4897,10 +4970,8 @@ export default function App() {
                     }
                   >
                     <ListItemText
-                      primary={`${item.name}${isSetItem(item) ? '（セット）' : isDiscountItem(item) ? '（値引き）' : ''}${item.archived ? '（アーカイブ済み）' : ''}`}
-                      secondary={isDiscountItem(item)
-                        ? `適用対象 ${discountTargetLabel(item, eventData.items)}`
-                        : isSetItem(item)
+                      primary={`${item.name}${isSetItem(item) ? '（セット）' : ''}${item.archived ? '（アーカイブ済み）' : ''}`}
+                      secondary={isSetItem(item)
                         ? `${yen(item.price)}・受取 ${itemRecipients(item).join('・')}・構成 ${componentNames}・${remaining === null ? '在庫無制限' : `残り${remaining}セット`}・販売 ${sold?.soldQty ?? 0}点 ${yen(sold?.soldAmount ?? 0)}`
                         : `${yen(item.price)}・受取 ${itemRecipients(item).join('・')}・${remaining === null ? '在庫無制限' : `残り${remaining}（初期${item.stock}）`}・販売 ${sold?.soldQty ?? 0}点 ${yen(sold?.soldAmount ?? 0)}${(sold?.consumedQty ?? 0) > 0 ? `・セット消費 ${sold?.consumedQty}点` : ''}`}
                     />
@@ -4917,14 +4988,63 @@ export default function App() {
               <PageNav pager={itemsPager} />
               <Box sx={{ flex: 1 }} />
               <ToggleButton checked={showArchived} label={showArchived ? 'アーカイブ済み表示中' : 'アーカイブ済みも表示'} onChange={setShowArchived} />
-              <Button onClick={() => setDiscountDefScreen('new')}>
-                ＋ 値引きを登録
-              </Button>
               <Button onClick={() => setItemScreen('new-set')}>
                 ＋ セットを登録
               </Button>
               <Button variant="contained" className={visibleItems.length === 0 ? 'tbtn-set-blink' : undefined} onClick={() => setItemScreen('new')}>
                 ＋ 商品を登録
+              </Button>
+            </Box>
+          </Stack>
+        )}
+
+        {tab === 'discounts' && (
+          <Stack spacing={1} sx={{ flex: 1, minHeight: 0 }}>
+            <Paper variant="outlined" sx={{ overflow: 'hidden', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+            <div className="tlist-head"><span style={{ flex: 1 }}>値引き</span><span>操作</span></div>
+            <Box ref={discountsPager.ref} className="tpaged-list">
+            <List className="trows-64">
+              {visibleDiscounts.length === 0 && (
+                <ListItem><ListItemText primary="値引き未登録　下のボタンから登録してください" /></ListItem>
+              )}
+              {visibleDiscounts.slice(discountsPager.start, discountsPager.end).map((item) => (
+                <ListItem
+                  key={item.id}
+                  divider
+                  secondaryAction={
+                    <Stack direction="row">
+                      <IconButton transition className="tedit-btn" aria-label={`${item.name}を編集`} onClick={() => setDiscountDefScreen(item)}><EditIcon /></IconButton>
+                      <Button
+                        size="small"
+                        onClick={() => {
+                          if (!eventId || !user) return;
+                          writeItem(eventId, {
+                            ...item, archived: !item.archived,
+                            updatedAt: Date.now(), updatedBy: user,
+                          }, mode ?? undefined);
+                          setNotice(item.archived ? 'アーカイブを解除しました' : 'アーカイブしました');
+                        }}
+                      >
+                        {item.archived ? '解除' : 'アーカイブ'}
+                      </Button>
+                    </Stack>
+                  }
+                >
+                  <ListItemText
+                    primary={`${item.name}${item.archived ? '（アーカイブ済み）' : ''}`}
+                    secondary={`適用対象 ${discountTargetLabel(item, eventData.items)}`}
+                  />
+                </ListItem>
+              ))}
+            </List>
+            </Box>
+            </Paper>
+            <Box className="toperation-row toperation-compact titems-actions">
+              <PageNav pager={discountsPager} />
+              <Box sx={{ flex: 1 }} />
+              <ToggleButton checked={showArchivedDiscounts} label={showArchivedDiscounts ? 'アーカイブ済み表示中' : 'アーカイブ済みも表示'} onChange={setShowArchivedDiscounts} />
+              <Button variant="contained" className={visibleDiscounts.length === 0 ? 'tbtn-set-blink' : undefined} onClick={() => setDiscountDefScreen('new')}>
+                ＋ 値引きを登録
               </Button>
             </Box>
           </Stack>

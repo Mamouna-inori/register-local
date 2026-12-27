@@ -621,7 +621,8 @@ export function ToggleButton(
  * （panel 73,276・661x61）で54x43キー（ピッチ54、隙間なし）を
  * １〜０＋←→の1段に並べ、エラーは固定位置の赤帯errorLabel
  * （490,360・306x18、赤30地/白215文字）に出るためキーは動かない。
- * 金額用に数字キー＋00＋←（1文字消去）＋クリアへ置き換え、
+ * 金額用に数字キー＋00＋←（1文字消去）＋訂正（全消去）へ置き換え、
+ * 数字キーは都営10-300形行先設定（C02AA_T）同様の全角表記、入力値欄は黄色地。
  * PC幅はexe同様の1段ストリップ、スマホは7列×2段に折る。
  * キーは通常ベベルボタン（押下で凹み、ビープはボタン共通処理）。
  */
@@ -642,14 +643,14 @@ export function AmountKeypad(
   };
   const keys: { text: string; aria: string; act: () => void; cls?: string }[] = [
     ...['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'].map((d) => ({
-      text: d, aria: d, act: () => append(d),
+      text: '０１２３４５６７８９'[Number(d)], aria: d, act: () => append(d),
     })),
-    { text: '00', aria: '00', act: () => append('00') },
+    { text: '００', aria: '00', act: () => append('00') },
     {
       text: '←', aria: '1文字消去',
       act: () => props.onChange(Math.trunc(props.value / 10)),
     },
-    { text: 'クリア', aria: 'クリア', act: () => props.onChange(0), cls: 'tkey-clear' },
+    { text: '訂正', aria: '訂正（入力クリア）', act: () => props.onChange(0), cls: 'tkey-clear' },
   ];
   return (
     <div className="tkeypad">
