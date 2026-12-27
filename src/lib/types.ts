@@ -144,8 +144,15 @@ export interface Item {
    * recipient 1人として読み込む（itemRecipients 参照）。
    */
   recipients?: string[];
-  /** 'set' の場合のみセット商品。未設定は単品（既存データ互換） */
-  kind?: 'set';
+  /** 'set'=セット商品、'discount'=値引き登録。未設定は単品（既存データ互換） */
+  kind?: 'set' | 'discount';
+  /**
+   * 値引き登録（kind='discount'）の適用対象商品ID。
+   * 未設定・空は全商品が対象。値引き登録自体は商品と同じ場所
+   * （共有カタログ／イベント別）に保存し、price=0・stock=null・
+   * recipient=登録者で記録する。
+   */
+  discountItemIds?: string[];
   /** セットの構成品（単品では未設定） */
   components?: ItemComponent[];
   archived?: boolean;
@@ -155,6 +162,10 @@ export interface Item {
 
 export function isSetItem(item: Item): boolean {
   return item.kind === 'set';
+}
+
+export function isDiscountItem(item: Item): boolean {
+  return item.kind === 'discount';
 }
 
 /** 受取人リストの正規化（文字列のみ・重複除去・空除去） */
@@ -215,7 +226,11 @@ export function normalizeItem(item: Item): Item {
   const components = normalizeComponents(
     (item as { components?: unknown }).components,
   );
-  const isSet = item.kind === 'set' || components.length > 0;
+  const isDiscount = item.kind === 'discount';
+  const isSet = !isDiscount && (item.kind === 'set' || components.length > 0);
+  const discountItemIds = normalizeRecipients(
+    (item as { discountItemIds?: unknown }).discountItemIds,
+  );
   const recipients = normalizeRecipients(
     (item as { recipients?: unknown }).recipients,
   );
@@ -224,7 +239,15 @@ export function normalizeItem(item: Item): Item {
     recipient: recipients[0] ?? item.recipient,
     ...(recipients.length > 0 ? { recipients } : { recipients: undefined }),
     stock: typeof stock === 'number' && Number.isFinite(stock) ? stock : null,
-    ...(isSet ? { kind: 'set' as const, components } : { kind: undefined, components: undefined }),
+    ...(isDiscount
+      ? {
+          kind: 'discount' as const,
+          components: undefined,
+          ...(discountItemIds.length > 0 ? { discountItemIds } : { discountItemIds: undefined }),
+        }
+      : isSet
+        ? { kind: 'set' as const, components, discountItemIds: undefined }
+        : { kind: undefined, components: undefined, discountItemIds: undefined }),
   };
 }
 
@@ -265,6 +288,19 @@ export interface SaleLine {
   allocations?: SaleAllocation[];
 }
 
+/** 会計に適用した値引き1件（登録値引きのスナップショット） */
+export interface SaleDiscount {
+  /** 値引き登録ID（旧形式・未登録の場合は未設定） */
+  discountId?: string;
+  name: string;
+  /** 入力された値引き額（換算額。適用対象小計を超える場合がある） */
+  amount: number;
+  /** 実際に差し引かれた額（適用対象の残額まで。超過分は釣銭なしで切り捨て） */
+  applied: number;
+  /** 適用対象頒布物ID（未設定・空は全頒布物） */
+  itemIds?: string[];
+}
+
 export type EntryType =
   | 'reserve'
   | 'sale'
@@ -288,7 +324,12 @@ export interface LedgerEntry {
   counts?: Counts;
   // sale
   items?: SaleLine[];
+  /** 値引き後の支払金額（max(0, 小計 - discount)。換算額が小計を超えても釣銭は出ない） */
   total?: number;
+  /** 入力された値引き額の合計（換算額。小計超過もあり得る。未設定の既存データは0扱い） */
+  discount?: number;
+  /** 適用した値引きの内訳（名前・入力額・実差引額・適用対象） */
+  discounts?: SaleDiscount[];
   received?: Counts;
   change?: Counts;
   // adjust: deltaCounts はレジ金への符号付きデルタ、amount は配分額への加算分。

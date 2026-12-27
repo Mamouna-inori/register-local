@@ -1181,3 +1181,20 @@ table.tsummary-compact th,table.tsummary-compact td{height:24px;padding:1px 6px;
 
 /* ゲスト制限で消したボタン: 場所だけ残してレイアウトを変えない */
 .tguest-hidden{visibility:hidden!important;pointer-events:none!important}
+
+/* 値引き入力（C01AE）: 小計/値引き/合計表＋電話式3列×4行テンキー
+   （1-9／訂正・0・確定）。キーは既存ベベルボタンのまま配置のみ変更 */
+.tdiscount-layout{display:flex;flex-direction:column;gap:10px;flex:1;min-height:0}
+.tdiscount-table th{width:40%}
+.tdiscount-value{font-family:var(--font-dot);font-size:22px}
+.tdiscount-keys{
+  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;
+  flex:1;min-height:0;max-width:520px;width:100%;margin:0 auto;
+}
+.tdkey{min-height:56px;font-size:24px;font-family:var(--font-dot)}
+.tdkey-fn{font-size:20px}
+@media (min-width:900px){
+  .tdiscount-keys{max-width:600px}
+  .tdkey{min-height:64px;font-size:28px}
+  .tdkey-fn{font-size:22px}
+}

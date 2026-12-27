@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   aggregate, allocateSetPrice, buildSaleLine, canAddToCart, maxCartQty,
   isLowCash, ledgerToJournalCsv, orderUsersSelfFirst, remainingStock, settlementProgress, userItemSales,
+  appliedDiscount, appliedDiscountAmounts, discountedLineAmounts, entryDiscount, entryDiscounts,
 } from './ledger';
 import { Item, LedgerEntry, normalizeItem } from './types';
 
@@ -757,5 +758,104 @@ describe('ledgerToJournalCsv（複式簿記CSV）', () => {
     expect(byId('7')[0].slice(1, 6)).toEqual(['現金', '1000', '預り金', '1000', '取消: 精算支払い']);
     expect(lines[1][7]).toBe('まく');
     expect(lines[1][8]).toBe('C109');
+  });
+});
+
+describe('値引き（任意額・換算額）', () => {
+  const sale = (discount?: number): LedgerEntry => entry({
+    id: 'd1', type: 'sale',
+    items: [
+      { itemId: 'a', name: '新刊', price: 1000, qty: 1, recipient: 'まもうな' },
+      { itemId: 'b', name: '既刊', price: 500, qty: 1, recipient: 'Azusa' },
+    ],
+    total: Math.max(0, 1500 - (discount ?? 0)),
+    ...(discount !== undefined ? { discount } : {}),
+    received: { '1000': 1 }, change: {},
+  });
+  it('明細金額比で按分して配分を減らす（最大剰余法・円一致）', () => {
+    expect(discountedLineAmounts(sale(300).items!, [{ amount: 300 }])).toEqual([800, 400]);
+    expect(discountedLineAmounts(sale(100).items!, [{ amount: 100 }])).toEqual([933, 467]);
+    const agg = aggregate([sale(300)], users);
+    expect(agg.totalSales).toBe(1200);
+    expect(agg.users['まもうな'].sales).toBe(800);
+    expect(agg.users['Azusa'].sales).toBe(400);
+    expect(agg.items['a'].soldAmount).toBe(800);
+  });
+  it('小計を超える換算額でも配分は0で止まり、入力額は保持される', () => {
+    const e = sale(2000);
+    expect(entryDiscount(e)).toBe(2000);
+    expect(appliedDiscount(e)).toBe(1500);
+    const agg = aggregate([e], users);
+    expect(agg.totalSales).toBe(0);
+    expect(agg.users['まもうな'].sales).toBe(0);
+    expect(agg.users['Azusa'].allocation).toBe(0);
+  });
+  it('旧データ（discount無し）は0扱い', () => {
+    expect(entryDiscount(sale())).toBe(0);
+    expect(aggregate([sale()], users).totalSales).toBe(1500);
+  });
+  it('複数受取人の按分も値引き後額で割り直す', () => {
+    const e = entry({
+      id: 'd2', type: 'sale',
+      items: [{
+        itemId: 'a', name: '合同誌', price: 1000, qty: 1, recipient: 'まもうな',
+        recipients: ['まもうな', 'Azusa'],
+        allocations: [
+          { recipient: 'まもうな', amount: 600 },
+          { recipient: 'Azusa', amount: 400 },
+        ],
+      }],
+      total: 700, discount: 300, received: { '1000': 1 }, change: { '100': 3 },
+    });
+    const agg = aggregate([e], users);
+    expect(agg.users['まもうな'].sales).toBe(420);
+    expect(agg.users['Azusa'].sales).toBe(280);
+    expect(userItemSales(agg, 'Azusa')[0].soldAmount).toBe(280);
+  });
+  it('仕訳CSVは値引き後の配分額で売上高に計上する', () => {
+    const csv = ledgerToJournalCsv([sale(300)]);
+    const rows = csv.replace(/^\uFEFF/, '').split('\r\n').slice(1)
+      .map((l) => l.split(','));
+    expect(rows.map((r) => [r[3], r[4], r[6]])).toEqual([
+      ['売上高', '800', 'まもうな'],
+      ['売上高', '400', 'Azusa'],
+    ]);
+  });
+});
+
+describe('値引きの適用対象', () => {
+  it('適用対象外の明細・配分は減らない（BayCityLine分除外の表現）', () => {
+    const e = entry({
+      id: 'd3', type: 'sale',
+      items: [
+        { itemId: 'php', name: 'PHP本', price: 1000, qty: 1, recipient: 'まもうな' },
+        { itemId: 'bcl', name: 'BayCityLine', price: 500, qty: 1, recipient: 'Azusa' },
+      ],
+      total: 500, discount: 2000,
+      discounts: [{
+        discountId: 'disc1', name: 'エナドリ払い', amount: 2000, applied: 1000,
+        itemIds: ['php'],
+      }],
+      received: { '500': 1 }, change: {},
+    });
+    expect(entryDiscount(e)).toBe(2000);
+    expect(appliedDiscount(e)).toBe(1000);
+    expect(discountedLineAmounts(e.items!, entryDiscounts(e))).toEqual([0, 500]);
+    const agg = aggregate([e], users);
+    expect(agg.users['まもうな'].sales).toBe(0);
+    expect(agg.users['Azusa'].sales).toBe(500);
+    expect(agg.totalSales).toBe(500);
+  });
+  it('複数値引きは順に適用され、対象残額を超えた分は切り捨て', () => {
+    const lines = [
+      { itemId: 'a', name: '新刊', price: 1000, qty: 1, recipient: 'まもうな' },
+      { itemId: 'b', name: '既刊', price: 500, qty: 1, recipient: 'Azusa' },
+    ];
+    const discounts = [
+      { amount: 800, itemIds: ['a'] },
+      { amount: 800 },
+    ];
+    expect(appliedDiscountAmounts(lines, discounts)).toEqual([800, 700]);
+    expect(discountedLineAmounts(lines, discounts)).toEqual([0, 0]);
   });
 });

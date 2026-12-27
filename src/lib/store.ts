@@ -1,6 +1,6 @@
 import {
   Counts, EventInfo, Item, LedgerEntry, ModeDef, ModeId, UserInfo,
-  builtinModeDefs, normalizeCounts, normalizeItem,
+  builtinModeDefs, isDiscountItem, normalizeCounts, normalizeItem,
   stripUndefined, usesSharedCatalog, validateModeName,
 } from './types';
 import {
@@ -71,6 +71,7 @@ export function createSeedDb(): LocalDb {
 
 function seedSharedItems(now: number): Record<string, Item> {
   return {
+    'demo-shared-discount-1': { id: 'demo-shared-discount-1', name: '値引きA', price: 0, stock: null, recipient: '山田', kind: 'discount', discountItemIds: ['demo-shared-1', 'demo-shared-2'], updatedAt: now, updatedBy: '山田' },
     'demo-shared-1': { id: 'demo-shared-1', name: '共有商品A（共有カタログ）', price: 1000, stock: 30, recipient: '山田', updatedAt: now, updatedBy: '山田' },
     'demo-shared-2': { id: 'demo-shared-2', name: '共有商品B（共有カタログ）', price: 500, stock: 20, recipient: '伊藤', updatedAt: now, updatedBy: '伊藤' },
     'demo-shared-3': { id: 'demo-shared-3', name: '委託商品（佐藤）', price: 800, stock: 10, recipient: '佐藤', updatedAt: now, updatedBy: '佐藤' },
@@ -91,6 +92,7 @@ function seedDemoDb(): LocalDb {
       'demo-set-1': { id: 'demo-set-1', name: '書籍A＋ステッカーセット', price: 1200, stock: null, recipient: '佐藤', kind: 'set', components: [{ itemId: 'demo-item-1', qty: 1 }, { itemId: 'demo-item-3', qty: 1 }], updatedAt: now, updatedBy: '佐藤' },
       'demo-item-3': { id: 'demo-item-3', name: 'ステッカー', price: 300, stock: null, recipient: '田中', updatedAt: now, updatedBy: '田中' },
       'demo-item-4': { id: 'demo-item-4', name: '無料チラシ', price: 0, stock: 100, recipient: '高橋', updatedAt: now, updatedBy: '高橋' },
+      'demo-discount-1': { id: 'demo-discount-1', name: '値引きA', price: 0, stock: null, recipient: '佐藤', kind: 'discount', discountItemIds: ['demo-item-1', 'demo-item-2'], updatedAt: now, updatedBy: '佐藤' },
     },
     [evYakiri.id]: {}, [evKansai.id]: {},
   };
@@ -337,7 +339,7 @@ function allModeIds(): ModeId[] { return loadDb().modes.map((m) => m.id); }
 
 export interface UsersState { users: UserInfo[]; loaded: boolean }
 export interface EventsState { events: EventInfo[]; loaded: boolean }
-export interface EventDataState { items: Item[]; entries: LedgerEntry[]; loaded: boolean }
+export interface EventDataState { items: Item[]; discounts: Item[]; entries: LedgerEntry[]; loaded: boolean }
 
 export function ensureSharedItemsSubscription() { /* ローカル保存のため購読不要 */ }
 export function ensureEventsSubscription(_mode: ModeId) { /* 同上 */ }
@@ -346,6 +348,12 @@ export function ensureEventDataSubscription(_eventId: string) { /* 同上 */ }
 
 export function getSharedItems(): Item[] {
   return Object.values(loadDb().sharedItems).map(normalizeItem)
+    .filter((i) => !isDiscountItem(i))
+    .sort((a, b) => a.name.localeCompare(b.name, 'ja'));
+}
+export function getSharedDiscounts(): Item[] {
+  return Object.values(loadDb().sharedItems).map(normalizeItem)
+    .filter(isDiscountItem)
     .sort((a, b) => a.name.localeCompare(b.name, 'ja'));
 }
 export function writeSharedItem(item: Item) {
@@ -402,9 +410,11 @@ export function getEventData(eventId: string, mode?: ModeId): EventDataState {
   const rawItems = d.items[eventId] ?? {};
   const rawLedger = d.ledger[eventId] ?? {};
   let items: Item[];
+  let discounts: Item[];
   if (shared) {
     const catalog = getSharedItems();
-    const catalogIds = new Set(catalog.map((i) => i.id));
+    const catalogDiscounts = getSharedDiscounts();
+    const catalogIds = new Set([...catalog, ...catalogDiscounts].map((i) => i.id));
     const legacyOnly = Object.values(rawItems).map(normalizeItem).filter((i) => !catalogIds.has(i.id));
     for (const item of legacyOnly) {
       const migKey = `${eventId}/${item.id}@${item.updatedAt}`;
@@ -413,12 +423,20 @@ export function getEventData(eventId: string, mode?: ModeId): EventDataState {
         setTimeout(() => writeSharedItem(item), 0);
       }
     }
-    items = [...catalog, ...legacyOnly].sort((a, b) => a.name.localeCompare(b.name, 'ja'));
+    items = [...catalog, ...legacyOnly.filter((i) => !isDiscountItem(i))]
+      .sort((a, b) => a.name.localeCompare(b.name, 'ja'));
+    discounts = [...catalogDiscounts, ...legacyOnly.filter(isDiscountItem)]
+      .sort((a, b) => a.name.localeCompare(b.name, 'ja'));
   } else {
-    items = Object.values(rawItems).map(normalizeItem).sort((a, b) => a.name.localeCompare(b.name, 'ja'));
+    const all = Object.values(rawItems).map(normalizeItem);
+    items = all.filter((i) => !isDiscountItem(i))
+      .sort((a, b) => a.name.localeCompare(b.name, 'ja'));
+    discounts = all.filter(isDiscountItem)
+      .sort((a, b) => a.name.localeCompare(b.name, 'ja'));
   }
   return {
     items,
+    discounts,
     entries: Object.values(rawLedger).sort((a, b) => a.createdAt - b.createdAt),
     loaded: true,
   };
