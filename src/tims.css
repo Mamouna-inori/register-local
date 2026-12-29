@@ -1270,3 +1270,66 @@ table.tsummary-compact th,table.tsummary-compact td{height:24px;padding:1px 6px;
   .tconfirm-table th.col-confirm-amount{width:110px}
   .tconfirm-table th.col-confirm-action{width:56px}
 }
+
+/* ---- はみ出し全点検（2026-12-29 実機スクショ「バリエーション」） ----
+   スマホ390px全画面巡回で検出したはみ出し・省略を全て解消する。
+   実機のフォント描画はヘッドレスより広いため、ラベルは余裕を持たせる。 */
+/* 設定表ラベル列: 7文字（バリエーション）が実機でも収まる幅・字詰め */
+.tsetting-btncell{width:132px}
+.tsetting-label,.tsetting-label-static{font-size:14px;letter-spacing:-0.5px;padding:2px 0;overflow:hidden}
+@media (max-width:480px){
+  .tsetting-btncell{width:132px}
+  .tsetting-label,.tsetting-label-static{font-size:14px;padding:2px 0}
+}
+/* メニュー格子: 負マージンで左右4pxはみ出していた */
+.tmenu-grid{margin:0!important;gap:8px;padding:2px}
+.tmenu-grid>.tgrid-item{padding:0!important;flex-basis:calc(50% - 4px);max-width:calc(50% - 4px)}
+/* 名称系は省略せず折り返す */
+.tchoice-btn>*,.tcart-name,.tcart-recipient,.tlist-item-main>div,.titem-name,
+.tcash-user-name,.tcash-user-detail,.tset-name,.tqty-name,.tvariation-cart-name,
+.tsummary-overall,.tsummary-transfer-row,.tsummary-compact td:first-child,
+.tsummary-compact td.col-summary-label{
+  white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;
+}
+.trows-52 .tlist-item,.trows-56 .tlist-item{height:auto;min-height:52px}
+.tcash-user-table td{height:auto;min-height:52px}
+.tset-components-table td{height:auto;min-height:44px}
+.tchoice-btn{height:auto;min-height:60px}
+.tchange-head{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+/* 数値列は省略せず字を詰める */
+.ttable td.num,.ttable th.num{overflow:visible;text-overflow:clip;letter-spacing:-0.5px}
+@media (max-width:599px){
+  .tsummary-compact th.col-amount,.tsummary-compact td.col-amount{width:120px}
+  .tsummary-compact td.col-summary-label{width:50px}
+  .tsummary-compact td.num{font-size:13px}
+  .tcash-user-table th.col-amount{width:116px}
+  .tcash-user-table td.num{font-size:13px}
+  .ttable th.col-denom{width:124px}
+  .tcash-denom-table{font-size:13px;letter-spacing:-0.5px}
+}
+/* 上部帯: モード名・イベント名・日付を省略せず収める */
+.ttop-row{height:auto;min-height:15px;line-height:1.15;white-space:normal;overflow:visible}
+.ttop-value{overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+.ttop-value-dim{font-size:10px;line-height:1.15}
+.ttop-panel{overflow:visible;text-overflow:clip;font-size:10px;letter-spacing:-0.5px}
+@media (max-width:419px){
+  .ttop-clock{width:100px}
+  .ttop-time{font-size:12px;letter-spacing:-0.5px}
+  .ttop-panels{width:94px}
+  .ttop-panel{font-size:9px;padding:0 2px}
+  .ttop-left{padding:2px 4px 2px 6px;font-size:14px}
+}
+/* 下部帯3行目: 省略せず折り返す */
+.tmsg-context{font-size:11px;line-height:1.2}
+.tmsg-context-event{overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}
+.tlist-item-main>div:first-child{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+@media (max-width:479px){
+  .tconfirm-table th.col-confirm-price{width:82px}
+  .tconfirm-table th.col-confirm-qty{width:36px}
+  .tconfirm-table th.col-confirm-amount{width:94px}
+  .tconfirm-table th.col-confirm-action{width:54px}
+  .tconfirm-table td{overflow:visible}
+  .tconfirm-table td.num{font-size:14px}
+}
+.tsetting-value-text{white-space:nowrap;font-size:15px}
+.tsetting-stock-ctrl .tsetting-unlimited,.tsetting-stock-ctrl .tsetting-free{font-size:13px;padding:2px 4px;letter-spacing:-0.5px}

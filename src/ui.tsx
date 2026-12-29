@@ -362,7 +362,7 @@ export function Typography(
         color: color ? (COLOR_ALIASES[color] ?? color) : undefined,
         marginBottom: gutterBottom ? 8 : undefined,
         ...(noWrap
-          ? { whiteSpace: 'nowrap' as const, overflow: 'hidden', textOverflow: 'ellipsis' }
+          ? { whiteSpace: 'normal' as const, overflow: 'visible', overflowWrap: 'anywhere' as const }
           : {}),
         ...mergeStyle(props),
       }}
