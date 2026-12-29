@@ -1183,7 +1183,7 @@ table.tsummary-compact th,table.tsummary-compact td{height:24px;padding:1px 6px;
    適用中は黄色く沈み、取消ボタンが右に付く */
 .tdiscount-select-grid{
   display:grid;grid-template-columns:minmax(0,1fr);gap:8px;
-  align-content:start;flex:1;min-height:0;overflow:hidden;
+  align-content:start;flex:1;min-height:0;height:100%;overflow:hidden;
 }
 .tdiscount-select-cell{display:flex;flex-direction:row;align-items:center;gap:8px;height:56px;min-width:0}
 .tdiscount-choice{flex:1;height:56px;min-height:56px;align-items:flex-start;justify-content:center;text-align:left;padding:8px 10px}
@@ -1243,3 +1243,30 @@ table.tsummary-compact th,table.tsummary-compact td{height:24px;padding:1px 6px;
 .tvariation-cart-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tvariation-cart-qty{flex:0 0 48px;text-align:right}
 .tvariation-cart-cancel{flex:0 0 76px;width:76px;min-height:36px}
+
+/* 見切れ修正（2026-12-29 実機スクショ）: 全角化で「Ｓｑｕａｒｅ額」
+   「一部Ｓｑｕａｒｅ」等の英字ラベルが幅を超えて切れ・省略されていた。
+   設定表ラベル列をスマホでも118px確保し文字を15pxに詰める（7文字収容）。
+   会計方式ボタンは専用クラスで文字・余白を詰め、副文も短縮して省略なし。 */
+.tmethod-btn{padding:6px 2px;font-size:14px;letter-spacing:-1px}
+.tmethod-btn .tchoice-sub{font-size:12px;letter-spacing:-0.5px}
+.tsetting-label-static{box-sizing:border-box}
+@media (max-width:480px){
+  .tsetting-btncell{width:118px}
+  .tsetting-label{font-size:15px;padding:2px}
+  .tsetting-label-static{font-size:15px;padding:2px}
+}
+.tsetting-label-static{
+  display:flex;align-items:center;justify-content:center;
+  width:100%;min-height:46px;height:46px;padding:2px 4px;font-size:17px;
+  white-space:nowrap;color:#fff;
+}
+
+/* 会計確認・会計方式選択の明細列（2026-12-29見切れ点検）:
+   単価「１,０００円」が86px列で省略されていたため数値列を広げる */
+@media (max-width:479px){
+  .tconfirm-table th.col-confirm-price{width:98px}
+  .tconfirm-table th.col-confirm-qty{width:38px}
+  .tconfirm-table th.col-confirm-amount{width:110px}
+  .tconfirm-table th.col-confirm-action{width:56px}
+}

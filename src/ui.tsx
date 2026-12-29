@@ -834,6 +834,8 @@ export function SettingRow(
           className={press.pressed ? 'tbtn tsetting-label tbtn-pressed' : 'tbtn tsetting-label'}
           aria-disabled={props.disabled || undefined}
           aria-label={props.ariaLabel ?? `${props.label}を設定`}
+          style={props.label.length >= 9 ? { fontSize: 12, letterSpacing: -1 }
+            : props.label.length >= 8 ? { fontSize: 13, letterSpacing: -1 } : undefined}
           onClick={() => { if (!props.disabled) press.run(props.onOpen); }}
         >
           {props.label}
