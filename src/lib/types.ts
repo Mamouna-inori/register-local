@@ -126,6 +126,9 @@ export interface ItemComponent {
   qty: number;
 }
 
+/** 支払い制限の種別。'no-square'=Square不可、'no-cash'=現金不可 */
+export type PaymentRestriction = 'no-square' | 'no-cash';
+
 export interface Item {
   id: string;
   name: string;
@@ -145,7 +148,7 @@ export interface Item {
    */
   recipients?: string[];
   /** 'set'=セット商品、'discount'=値引き登録。未設定は単品（既存データ互換） */
-  kind?: 'set' | 'discount';
+  kind?: 'set' | 'discount' | 'payment-restriction';
   /**
    * 値引き登録（kind='discount'）の適用対象商品ID。
    * 未設定・空は全商品が対象。値引き登録自体は商品と同じ場所
@@ -153,6 +156,15 @@ export interface Item {
    * recipient=登録者で記録する。
    */
   discountItemIds?: string[];
+  /**
+   * 支払い制限（2026-12-29）。'no-square'=Square不可（現金のみ）、
+   * 'no-cash'=現金不可（Squareのみ）。未設定は制限なし。
+   * 品目側フラグが単一の真実で、支払い制限登録（kind='payment-restriction'）は
+   * 対象品目へ一括適用するための登録。登録レコードでは種別として使う。
+   */
+  paymentRestriction?: PaymentRestriction;
+  /** 支払い制限登録（kind='payment-restriction'）の対象品目ID */
+  restrictionItemIds?: string[];
   /**
    * バリエーション（2026-12-29）。同一グループの品目をレジ画面で1項目に
    * 集約し、専用選択画面で軸1（営業所等）×軸2（色等）の組み合わせを選ぶ。
@@ -177,6 +189,15 @@ export function isSetItem(item: Item): boolean {
 
 export function isDiscountItem(item: Item): boolean {
   return item.kind === 'discount';
+}
+
+export function isPaymentRestrictionItem(item: Item): boolean {
+  return item.kind === 'payment-restriction';
+}
+
+/** 支払い制限の表示名（未設定は「制限なし」） */
+export function paymentRestrictionLabel(r: PaymentRestriction | undefined): string {
+  return r === 'no-square' ? 'Square不可' : r === 'no-cash' ? '現金不可' : '制限なし';
 }
 
 /**
@@ -263,7 +284,15 @@ export function normalizeItem(item: Item): Item {
     (item as { components?: unknown }).components,
   );
   const isDiscount = item.kind === 'discount';
-  const isSet = !isDiscount && (item.kind === 'set' || components.length > 0);
+  const isRestrictionDef = item.kind === 'payment-restriction';
+  const paymentRestriction =
+    item.paymentRestriction === 'no-square' || item.paymentRestriction === 'no-cash'
+      ? item.paymentRestriction
+      : undefined;
+  const restrictionItemIds = normalizeRecipients(
+    (item as { restrictionItemIds?: unknown }).restrictionItemIds,
+  );
+  const isSet = !isDiscount && !isRestrictionDef && (item.kind === 'set' || components.length > 0);
   const discountItemIds = normalizeRecipients(
     (item as { discountItemIds?: unknown }).discountItemIds,
   );
@@ -271,7 +300,7 @@ export function normalizeItem(item: Item): Item {
     (item as { recipients?: unknown }).recipients,
   );
   const vstr = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
-  const variationGroup = isDiscount ? undefined : vstr(item.variationGroup);
+  const variationGroup = isDiscount || isRestrictionDef ? undefined : vstr(item.variationGroup);
   return {
     ...item,
     variationGroup,
@@ -286,11 +315,29 @@ export function normalizeItem(item: Item): Item {
       ? {
           kind: 'discount' as const,
           components: undefined,
+          paymentRestriction: undefined,
+          restrictionItemIds: undefined,
           ...(discountItemIds.length > 0 ? { discountItemIds } : { discountItemIds: undefined }),
         }
-      : isSet
-        ? { kind: 'set' as const, components, discountItemIds: undefined }
-        : { kind: undefined, components: undefined, discountItemIds: undefined }),
+      : isRestrictionDef
+        ? {
+            kind: 'payment-restriction' as const,
+            components: undefined,
+            discountItemIds: undefined,
+            paymentRestriction,
+            ...(restrictionItemIds.length > 0
+              ? { restrictionItemIds }
+              : { restrictionItemIds: undefined }),
+          }
+        : isSet
+          ? {
+              kind: 'set' as const, components, discountItemIds: undefined,
+              paymentRestriction, restrictionItemIds: undefined,
+            }
+          : {
+              kind: undefined, components: undefined, discountItemIds: undefined,
+              paymentRestriction, restrictionItemIds: undefined,
+            }),
   };
 }
 
@@ -354,6 +401,15 @@ export function findVariationItem(items: Item[], axis1: string, axis2: string): 
   }) ?? null;
 }
 
+/** バリエーション複数選択の確定: 選んだ組み合わせを各1個カートへ加算する */
+export function addVariationSelection(
+  cart: Record<string, number>, items: Item[],
+): Record<string, number> {
+  const next = { ...cart };
+  for (const item of items) next[item.id] = (next[item.id] ?? 0) + 1;
+  return next;
+}
+
 /** セット販売時の構成品スナップショット（在庫消費と按分の根拠） */
 export interface SaleLineComponent {
   itemId: string;
@@ -389,6 +445,8 @@ export interface SaleLine {
   components?: SaleLineComponent[];
   /** 受取人別按分（1点あたり。セット、または単品の複数受取人時） */
   allocations?: SaleAllocation[];
+  /** 支払い制限のスナップショット（会計時点。配分・履歴の根拠） */
+  paymentRestriction?: PaymentRestriction;
 }
 
 /** 会計に適用した値引き1件（登録値引きのスナップショット） */
@@ -435,6 +493,12 @@ export interface LedgerEntry {
   discounts?: SaleDiscount[];
   received?: Counts;
   change?: Counts;
+  /** 支払方法（親機データ互換。ローカル版の会計は現金のみ） */
+  paymentMethod?: 'cash' | 'square' | 'mixed';
+  /** Square決済額（一部Square。現金分=total-squareAmount） */
+  squareAmount?: number;
+  squareTransactionId?: string;
+  squareTender?: 'card' | 'qr';
   // adjust: deltaCounts はレジ金への符号付きデルタ、amount は配分額への加算分。
   // 通常 amount = sum(deltaCounts)。お釣り差額調整では deltaCounts={} で amount=差額。
   deltaCounts?: Counts;

@@ -1,6 +1,6 @@
 import {
   Counts, EventInfo, Item, LedgerEntry, ModeDef, ModeId, UserInfo,
-  builtinModeDefs, isDiscountItem, normalizeCounts, normalizeItem,
+  builtinModeDefs, isDiscountItem, isPaymentRestrictionItem, normalizeCounts, normalizeItem,
   stripUndefined, usesSharedCatalog, validateModeName,
 } from './types';
 import {
@@ -343,7 +343,7 @@ function allModeIds(): ModeId[] { return loadDb().modes.map((m) => m.id); }
 
 export interface UsersState { users: UserInfo[]; loaded: boolean }
 export interface EventsState { events: EventInfo[]; loaded: boolean }
-export interface EventDataState { items: Item[]; discounts: Item[]; entries: LedgerEntry[]; loaded: boolean }
+export interface EventDataState { items: Item[]; discounts: Item[]; paymentRestrictions: Item[]; entries: LedgerEntry[]; loaded: boolean }
 
 export function ensureSharedItemsSubscription() { /* ローカル保存のため購読不要 */ }
 export function ensureEventsSubscription(_mode: ModeId) { /* 同上 */ }
@@ -352,7 +352,7 @@ export function ensureEventDataSubscription(_eventId: string) { /* 同上 */ }
 
 export function getSharedItems(): Item[] {
   return Object.values(loadDb().sharedItems).map(normalizeItem)
-    .filter((i) => !isDiscountItem(i))
+    .filter((i) => !isDiscountItem(i) && !isPaymentRestrictionItem(i))
     .sort((a, b) => a.name.localeCompare(b.name, 'ja'));
 }
 export function getSharedDiscounts(): Item[] {
@@ -360,6 +360,13 @@ export function getSharedDiscounts(): Item[] {
     .filter(isDiscountItem)
     .sort((a, b) => a.name.localeCompare(b.name, 'ja'));
 }
+/** 共有カタログの支払い制限登録 */
+export function getSharedPaymentRestrictions(): Item[] {
+  return Object.values(loadDb().sharedItems).map(normalizeItem)
+    .filter(isPaymentRestrictionItem)
+    .sort((a, b) => a.name.localeCompare(b.name, 'ja'));
+}
+
 export function writeSharedItem(item: Item) {
   forwardOp({ kind: 'writeSharedItem', item });
   mutate((d) => { d.sharedItems[item.id] = item; });
@@ -415,10 +422,12 @@ export function getEventData(eventId: string, mode?: ModeId): EventDataState {
   const rawLedger = d.ledger[eventId] ?? {};
   let items: Item[];
   let discounts: Item[];
+  let paymentRestrictions: Item[];
   if (shared) {
     const catalog = getSharedItems();
     const catalogDiscounts = getSharedDiscounts();
-    const catalogIds = new Set([...catalog, ...catalogDiscounts].map((i) => i.id));
+    const catalogRestrictions = getSharedPaymentRestrictions();
+    const catalogIds = new Set([...catalog, ...catalogDiscounts, ...catalogRestrictions].map((i) => i.id));
     const legacyOnly = Object.values(rawItems).map(normalizeItem).filter((i) => !catalogIds.has(i.id));
     for (const item of legacyOnly) {
       const migKey = `${eventId}/${item.id}@${item.updatedAt}`;
@@ -427,20 +436,25 @@ export function getEventData(eventId: string, mode?: ModeId): EventDataState {
         setTimeout(() => writeSharedItem(item), 0);
       }
     }
-    items = [...catalog, ...legacyOnly.filter((i) => !isDiscountItem(i))]
+    items = [...catalog, ...legacyOnly.filter((i) => !isDiscountItem(i) && !isPaymentRestrictionItem(i))]
       .sort((a, b) => a.name.localeCompare(b.name, 'ja'));
     discounts = [...catalogDiscounts, ...legacyOnly.filter(isDiscountItem)]
       .sort((a, b) => a.name.localeCompare(b.name, 'ja'));
+    paymentRestrictions = [...catalogRestrictions, ...legacyOnly.filter(isPaymentRestrictionItem)]
+      .sort((a, b) => a.name.localeCompare(b.name, 'ja'));
   } else {
     const all = Object.values(rawItems).map(normalizeItem);
-    items = all.filter((i) => !isDiscountItem(i))
+    items = all.filter((i) => !isDiscountItem(i) && !isPaymentRestrictionItem(i))
       .sort((a, b) => a.name.localeCompare(b.name, 'ja'));
     discounts = all.filter(isDiscountItem)
+      .sort((a, b) => a.name.localeCompare(b.name, 'ja'));
+    paymentRestrictions = all.filter(isPaymentRestrictionItem)
       .sort((a, b) => a.name.localeCompare(b.name, 'ja'));
   }
   return {
     items,
     discounts,
+    paymentRestrictions,
     entries: Object.values(rawLedger).sort((a, b) => a.createdAt - b.createdAt),
     loaded: true,
   };

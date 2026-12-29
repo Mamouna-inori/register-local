@@ -1224,10 +1224,13 @@ table.tsummary-compact th,table.tsummary-compact td{height:24px;padding:1px 6px;
 .tdiscount-overlay>*{flex:1;min-height:0}
 
 /* ---- 値引き適用対象設定（案内設定式テーブル、選択行は黄色セル） ---- */
+/* 列幅固定: 選択ボタン列118px・対象表示列76pxを固定し、名称列だけが伸縮する。
+   対象／対象外や品目名の長さ、ページ送りでレイアウトが動かないようにする */
 .tdiscount-target-value-selected{background:var(--selected-bg);color:#000}
 .tdiscount-target-state{
-  flex:0 0 auto;align-self:stretch;display:flex;align-items:center;
-  border-left:1px solid var(--line);padding:4px 10px;white-space:nowrap;
+  flex:0 0 76px;width:76px;box-sizing:border-box;align-self:stretch;
+  display:flex;align-items:center;justify-content:center;text-align:center;
+  border-left:1px solid var(--line);padding:4px 2px;white-space:nowrap;
 }
 
 /* バリエーション選択（C01AG）・設定 */
@@ -1235,3 +1238,8 @@ table.tsummary-compact th,table.tsummary-compact td{height:24px;padding:1px 6px;
 .tvariation-axis-name{font-size:18px;color:var(--title);margin-bottom:6px}
 .tvariation-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
 .tvariation-fields{display:flex;flex-direction:column;gap:12px}
+.tvariation-cart{display:flex;flex-direction:column;gap:4px}
+.tvariation-cart-row{display:flex;align-items:center;gap:8px;background:var(--panel);border:1px solid var(--line);padding:4px 8px;min-height:44px;box-sizing:border-box}
+.tvariation-cart-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tvariation-cart-qty{flex:0 0 48px;text-align:right}
+.tvariation-cart-cancel{flex:0 0 76px;width:76px;min-height:36px}

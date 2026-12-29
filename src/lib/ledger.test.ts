@@ -3,6 +3,7 @@ import {
   aggregate, allocateSetPrice, buildSaleLine, canAddToCart, maxCartQty,
   isLowCash, ledgerToJournalCsv, orderUsersSelfFirst, remainingStock, settlementProgress, userItemSales,
   appliedDiscount, appliedDiscountAmounts, discountedLineAmounts, entryDiscount, entryDiscounts,
+  entrySquareAmount, squareLineAmounts, squarePaymentBounds,
 } from './ledger';
 import { Item, LedgerEntry, normalizeItem } from './types';
 
@@ -857,5 +858,68 @@ describe('値引きの適用対象', () => {
     ];
     expect(appliedDiscountAmounts(lines, discounts)).toEqual([800, 700]);
     expect(discountedLineAmounts(lines, discounts)).toEqual([0, 0]);
+  });
+});
+
+describe('一部Squareと支払い制限', () => {
+  const lines = [
+    { itemId: 'a', name: '現金のみ', price: 800, qty: 1, recipient: 'まもうな', paymentRestriction: 'no-square' as const },
+    { itemId: 'b', name: 'Squareのみ', price: 500, qty: 1, recipient: 'Azusa', paymentRestriction: 'no-cash' as const },
+    { itemId: 'c', name: '制限なし', price: 1000, qty: 1, recipient: 'まもうな' },
+  ];
+  it('Square額の範囲は現金不可合計以上・Square不可を除く合計以下（値引き後）', () => {
+    expect(squarePaymentBounds(lines, [])).toEqual({ total: 2300, min: 500, max: 1500 });
+    // 制限なし品目へ300円値引き: 合計2000、下限500、上限1200
+    expect(squarePaymentBounds(lines, [{ amount: 300, itemIds: ['c'] }]))
+      .toEqual({ total: 2000, min: 500, max: 1200 });
+  });
+  it('Square額の明細割当: 現金不可は全額・Square不可は0・残りは制限なしへ', () => {
+    expect(squareLineAmounts(lines, [], 1200)).toEqual([0, 500, 700]);
+    expect(squareLineAmounts(lines, [], 500)).toEqual([0, 500, 0]);
+    expect(squareLineAmounts(lines, [], 99999)).toEqual([0, 500, 1000]);
+    expect(squareLineAmounts(lines, [], 0)).toEqual([0, 500, 0]);
+  });
+  it('一部Square売上: レジ金は現金分のみ、配分はSquare分を分ける', () => {
+    const e = entry({
+      id: 'm1', type: 'sale', items: lines, total: 2300,
+      paymentMethod: 'mixed', squareAmount: 1200, squareTransactionId: 'txn1',
+      received: { '1000': 1, '100': 1 }, change: {},
+    });
+    const agg = aggregate([e], users);
+    expect(agg.drawerTotal).toBe(1100);
+    expect(agg.totalSales).toBe(2300);
+    expect(agg.squareTotal).toBe(1200);
+    expect(agg.squareCount).toBe(1);
+    // まもうな: 売上1800（現金1100+Square700）、Azusa: Square500
+    expect(agg.users['まもうな'].sales).toBe(1800);
+    expect(agg.users['まもうな'].squareSales).toBe(700);
+    expect(agg.users['まもうな'].allocation).toBe(1100);
+    expect(agg.users['Azusa'].squareSales).toBe(500);
+    expect(agg.users['Azusa'].allocation).toBe(0);
+    expect(entrySquareAmount(e)).toBe(1200);
+    expect(entrySquareAmount({ paymentMethod: 'square', total: 2300 })).toBe(2300);
+    expect(entrySquareAmount({ paymentMethod: 'cash', total: 2300 })).toBe(0);
+  });
+  it('仕訳CSVは現金分とSquare分（未収金）に分かれる', () => {
+    const e = entry({
+      id: 'm1', type: 'sale', items: lines, total: 2300,
+      paymentMethod: 'mixed', squareAmount: 1200,
+      received: { '1000': 1, '100': 1 }, change: {},
+    });
+    const csv = ledgerToJournalCsv([e]);
+    expect(csv).toContain('現金,800,売上高,800');
+    expect(csv).toContain('未収金,500,売上高,500');
+    expect(csv).toContain('現金,300,売上高,300');
+    expect(csv).toContain('未収金,700,売上高,700');
+  });
+  it('品目の支払い制限がSaleLineへスナップショットされる', () => {
+    const item: Item = {
+      id: 'a', name: '現金のみ', price: 800, stock: 1, recipient: 'まもうな',
+      paymentRestriction: 'no-square', updatedAt: 0, updatedBy: 'まもうな',
+    };
+    expect(buildSaleLine(item, 1, [item]).paymentRestriction).toBe('no-square');
+    expect(normalizeItem(item).paymentRestriction).toBe('no-square');
+    expect(normalizeItem({ ...item, paymentRestriction: 'bogus' as never }).paymentRestriction)
+      .toBeUndefined();
   });
 });

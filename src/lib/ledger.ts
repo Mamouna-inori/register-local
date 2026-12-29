@@ -21,6 +21,8 @@ export interface UserSummary {
   user: string;
   reserve: number;
   sales: number;
+  /** Square売上分（親機データの一部Square等。現金配分には含めない） */
+  squareSales: number;
   withdrawn: number;
   adjust: number;
   /** 他モードから受け入れた額（transfer-in 合計） */
@@ -49,6 +51,8 @@ export interface Aggregate {
   users: Record<string, UserSummary>;
   items: Record<string, ItemSummary>;
   totalSales: number;
+  squareTotal: number;
+  squareCount: number;
   saleCount: number;
   cancelledIds: Set<string>;
   /** 集計対象（取消されていない・cancel自体でない）エントリ */
@@ -158,6 +162,63 @@ export function discountedLineAmounts(
 }
 
 /**
+ * Square額の許容範囲（値引き後明細額で計算）。
+ * 下限=現金不可（no-cash）明細の合計、上限=合計−Square不可（no-square）明細の合計。
+ * Square額0=全額現金、Square額=合計=全額Square。
+ */
+export function squarePaymentBounds(
+  lines: SaleLine[],
+  discounts: { amount: number; itemIds?: string[] }[],
+): { total: number; min: number; max: number } {
+  const amounts = discountedLineAmounts(lines, discounts);
+  const total = amounts.reduce((sum, v) => sum + v, 0);
+  let min = 0;
+  let noSquare = 0;
+  lines.forEach((l, i) => {
+    if (l.paymentRestriction === 'no-cash') min += amounts[i];
+    if (l.paymentRestriction === 'no-square') noSquare += amounts[i];
+  });
+  return { total, min, max: total - noSquare };
+}
+
+/**
+ * Square額を明細へ割り当てる。現金不可明細は全額Square、Square不可明細は0、
+ * 残りは制限なし明細へ金額比で按分（最大剰余法、合計はSquare額と円一致）。
+ * 範囲外のSquare額は許容範囲へ丸める。
+ */
+export function squareLineAmounts(
+  lines: SaleLine[],
+  discounts: { amount: number; itemIds?: string[] }[],
+  squareAmount: number,
+): number[] {
+  const amounts = discountedLineAmounts(lines, discounts);
+  const bounds = squarePaymentBounds(lines, discounts);
+  const target = Math.max(bounds.min, Math.min(bounds.max, Math.trunc(squareAmount) || 0));
+  const out = lines.map((l, i) => (l.paymentRestriction === 'no-cash' ? amounts[i] : 0));
+  const flexible = lines
+    .map((l, i) => (!l.paymentRestriction ? i : -1))
+    .filter((i) => i >= 0);
+  const rest = target - bounds.min;
+  if (rest > 0 && flexible.length > 0) {
+    const shares = allocateSetPrice(rest, flexible.map((i) => amounts[i]));
+    flexible.forEach((lineIdx, k) => { out[lineIdx] = shares[k]; });
+  }
+  return out;
+}
+
+/** 台帳saleのSquare分（全額Squareはtotal、一部SquareはsquareAmount、現金は0） */
+export function entrySquareAmount(
+  e: Partial<Pick<LedgerEntry, 'paymentMethod' | 'squareAmount' | 'total'>>,
+): number {
+  const total = Math.max(0, Math.trunc(e.total ?? 0) || 0);
+  if (e.paymentMethod === 'square') return total;
+  if (e.paymentMethod === 'mixed') {
+    return Math.max(0, Math.min(total, Math.trunc(e.squareAmount ?? 0) || 0));
+  }
+  return 0;
+}
+
+/**
  * 明細1行分（数量込み）の受取人別金額。按分（1点あたり）がある場合は
  * その比で値引き後明細額を割り直し、無ければ受取人全額。
  * 合計は lineAmount と一致する。
@@ -191,6 +252,7 @@ export function aggregate(entries: LedgerEntry[], userNames: string[]): Aggregat
         user: name,
         reserve: 0,
         sales: 0,
+        squareSales: 0,
         withdrawn: 0,
         adjust: 0,
         transferredIn: 0,
@@ -205,6 +267,8 @@ export function aggregate(entries: LedgerEntry[], userNames: string[]): Aggregat
 
   const items: Record<string, ItemSummary> = {};
   let totalSales = 0;
+  let squareTotal = 0;
+  let squareCount = 0;
   let saleCount = 0;
 
   const addToDrawer = (counts: Counts | undefined, sign: 1 | -1) => {
@@ -225,16 +289,31 @@ export function aggregate(entries: LedgerEntry[], userNames: string[]): Aggregat
         break;
       }
       case 'sale': {
-        addToDrawer(e.received, 1);
-        addToDrawer(e.change, -1);
-        saleCount++;
         const saleLines = normalizeArray<SaleLine>(e.items);
         const lineAmounts = discountedLineAmounts(saleLines, entryDiscounts(e));
+        const lineTotal = lineAmounts.reduce((sum, v) => sum + v, 0);
+        const squareAmt = entrySquareAmount({ ...e, total: lineTotal });
+        if (squareAmt > 0) squareCount++;
+        if (e.paymentMethod !== 'square') {
+          addToDrawer(e.received, 1);
+          addToDrawer(e.change, -1);
+        }
+        saleCount++;
+        const squareLines = squareAmt > 0
+          ? squareLineAmounts(saleLines, entryDiscounts(e), squareAmt)
+          : saleLines.map(() => 0);
         saleLines.forEach((line, lineIdx) => {
           const amount = lineAmounts[lineIdx];
           totalSales += amount;
+          squareTotal += squareLines[lineIdx];
+          const squareByRecipient = new Map(
+            lineRecipientAmounts(line, squareLines[lineIdx])
+              .map((a) => [a.recipient, a.amount]),
+          );
           for (const a of lineRecipientAmounts(line, amount)) {
-            ensureUser(a.recipient).sales += a.amount;
+            const u = ensureUser(a.recipient);
+            u.sales += a.amount;
+            u.squareSales += squareByRecipient.get(a.recipient) ?? 0;
           }
           if (!items[line.itemId]) {
             items[line.itemId] = {
@@ -285,7 +364,7 @@ export function aggregate(entries: LedgerEntry[], userNames: string[]): Aggregat
 
   for (const u of Object.values(users)) {
     u.allocation =
-      u.reserve + u.sales - u.withdrawn + u.adjust + u.transferredIn - u.transferredOut;
+      u.reserve + (u.sales - u.squareSales) - u.withdrawn + u.adjust + u.transferredIn - u.transferredOut;
     u.withdrawable = Math.max(u.allocation, 0);
   }
 
@@ -295,6 +374,8 @@ export function aggregate(entries: LedgerEntry[], userNames: string[]): Aggregat
     users,
     items,
     totalSales,
+    squareTotal,
+    squareCount,
     saleCount,
     cancelledIds,
     effective,
@@ -451,6 +532,7 @@ export function buildSaleLine(item: Item, qty: number, allItems: Item[]): SaleLi
     itemId: item.id, name: item.name, price: item.price, qty,
     recipient: recipients[0] ?? item.recipient,
     ...(recipients.length > 1 ? { recipients } : {}),
+    ...(item.paymentRestriction ? { paymentRestriction: item.paymentRestriction } : {}),
   };
   if (!isSetItem(item)) {
     if (recipients.length <= 1) return base;
@@ -684,13 +766,23 @@ export function ledgerToJournalCsv(
     };
     switch (e.type) {
       case 'sale': {
-        const debit = '現金';
         const saleLines = normalizeArray<SaleLine>(e.items);
         const lineAmounts = discountedLineAmounts(saleLines, entryDiscounts(e));
+        const lineTotal = lineAmounts.reduce((sum, v) => sum + v, 0);
+        const squareAmt = entrySquareAmount({ ...e, total: lineTotal });
+        const squareLines = squareAmt > 0
+          ? squareLineAmounts(saleLines, entryDiscounts(e), squareAmt)
+          : saleLines.map(() => 0);
         saleLines.forEach((line, lineIdx) => {
           const summary = `${line.name} ×${line.qty}`;
+          const squareByRecipient = new Map(
+            lineRecipientAmounts(line, squareLines[lineIdx])
+              .map((a) => [a.recipient, a.amount]),
+          );
           for (const a of lineRecipientAmounts(line, lineAmounts[lineIdx])) {
-            push(debit, '売上高', a.amount, summary, a.recipient);
+            const squarePart = squareByRecipient.get(a.recipient) ?? 0;
+            push('現金', '売上高', a.amount - squarePart, summary, a.recipient);
+            push('未収金', '売上高', squarePart, summary, a.recipient);
           }
         });
         break;

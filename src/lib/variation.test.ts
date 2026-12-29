@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  Item, findVariationItem, itemVariation, normalizeItem,
+  Item, addVariationSelection, findVariationItem, itemVariation, normalizeItem,
   registerEntries, variationAxisValues,
 } from './types';
 
@@ -31,6 +31,14 @@ describe('バリエーション', () => {
     expect(findVariationItem(items, 'A', '青')?.id).toBe('2');
     expect(findVariationItem(items, 'C', '')?.id).toBe('3');
     expect(findVariationItem(items, 'B', '赤')).toBeNull();
+  });
+
+  it('複数選択の確定は各1個加算し、既存カート分にも加算する', () => {
+    const items = [v('1', '高津', '白'), v('2', '瀬田', '橙'), v('3', '小型車')];
+    expect(addVariationSelection({}, items)).toEqual({ '1': 1, '2': 1, '3': 1 });
+    expect(addVariationSelection({ '1': 2, other: 1 }, [items[0]]))
+      .toEqual({ '1': 3, other: 1 });
+    expect(addVariationSelection({ '1': 1 }, [])).toEqual({ '1': 1 });
   });
 
   it('グループ名なし・値引きは通常品目扱い', () => {

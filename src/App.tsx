@@ -38,6 +38,7 @@ import {
   registerEntries,
   variationAxisValues,
   findVariationItem,
+  addVariationSelection,
   normalizeCounts,
   yen,
 } from './lib/types';
@@ -45,7 +46,7 @@ import { makeChange, makePartialChange, settleAllocation } from './lib/money';
 import {
   Aggregate, aggregate, buildSaleLine, ledgerToJournalCsv, maxCartQty,
   orderUsersSelfFirst, remainingStock, isLowCash, settlementProgress, userItemSales,
-  appliedDiscountAmounts, entryDiscount, entryDiscounts, saleSubtotal,
+  appliedDiscountAmounts, entryDiscount, entryDiscounts, entrySquareAmount, saleSubtotal,
 } from './lib/ledger';
 import {
   addMode,
@@ -1041,7 +1042,11 @@ function entryDetail(e: LedgerEntry): string {
     const discountNote = discount > 0
       ? `小計${yen(subtotal)}・値引き ${discountNames}・合計${yen(e.total ?? Math.max(0, subtotal - discount))}`
       : '';
-    return [items, discountNote].filter(Boolean).join('・');
+    const squareAmt = entrySquareAmount(e);
+    const method = e.paymentMethod === 'mixed'
+      ? `一部Square（Square ${yen(squareAmt)}・現金 ${yen((e.total ?? 0) - squareAmt)}）`
+      : e.paymentMethod === 'square' ? 'Square決済' : '';
+    return [method, items, discountNote].filter(Boolean).join('・');
   }
   if (e.type === 'cancel') return e.note ?? 'エントリを取り消し';
   if (e.type === 'transfer-out' || e.type === 'transfer-in') {
@@ -1329,11 +1334,15 @@ function discountTargetLabel(def: Item, items: Item[]): string {
 
 
 /**
- * バリエーション選択画面（C01AG）。レジ画面でグループ項目を押すと開き、
- * 軸1（営業所等）選択画面→軸2（色等）選択画面と画面を分けて遷移し、
- * 組み合わせを選んで数量設定へ進む。軸2を持たない品目（色なし等）は
- * 軸1の選択でそのまま数量設定へ。存在しない組み合わせ・完売の
- * 組み合わせは選択不可（カート内は可）。戻るは色→営業所→レジの階層。
+ * バリエーション選択画面（C01AG）。レジ画面でグループ項目を押すと開く。
+ * 軸1（営業所等）は複数トグル選択でき、次へで選択した営業所ごとに
+ * 軸2（色等）選択画面を順に回る（色も複数選択可。軸2を持たない
+ * 営業所は色画面を挟まない）。最後の確定で選んだ組み合わせを各1個
+ * まとめてカートへ加算する（既にカートにある品目は数量加算。数量の
+ * 変更は会計確認等から）。カート投入済みの組み合わせは数量を表示し、
+ * 営業所画面・色画面の「カート投入済み」内訳から個別に取り消せる。
+ * 完売の営業所・色は選択不可。戻るは色→営業所→レジの階層で、
+ * 途中で戻っても選択は保持される。
  */
 function VariationSelectScreen(props: {
   group: string;
@@ -1341,36 +1350,47 @@ function VariationSelectScreen(props: {
   cart: Record<string, number>;
   remainingOf: (item: Item) => number | null;
   onClose: () => void;
-  onSelect: (item: Item) => void;
+  onApply: (items: Item[]) => void;
+  onRemoveFromCart: (item: Item) => void;
 }) {
   const axis1Values = variationAxisValues(props.items, 1);
   const axis2Values = variationAxisValues(props.items, 2);
-  const inCartItem = props.items.find((i) => (props.cart[i.id] ?? 0) > 0);
-  const [stage, setStage] = useState<'axis1' | 'axis2'>('axis1');
-  const [axis1, setAxis1] = useState<string | null>(
-    () => (inCartItem ? itemVariation(inCartItem)?.axis1 || null : null),
-  );
-  const [axis2, setAxis2] = useState<string | null>(
-    () => (inCartItem ? itemVariation(inCartItem)?.axis2 || null : null),
-  );
   const axis1Name = props.items.map((i) => itemVariation(i)?.axis1Name).find(Boolean) ?? '種類';
   const axis2Name = props.items.map((i) => itemVariation(i)?.axis2Name).find(Boolean) ?? '色・種類';
-  const selectable = (item: Item | null): item is Item =>
-    item !== null && ((props.remainingOf(item) ?? 1) > 0 || (props.cart[item.id] ?? 0) > 0);
+  // 今回カートへ加える組み合わせ（品目ID）と、選択中の軸1値
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+  const [selectedAxis1, setSelectedAxis1] = useState<ReadonlySet<string>>(new Set());
+  // 色画面を回る軸1値の列と現在位置（nullは軸1画面）
+  const [queue, setQueue] = useState<string[] | null>(null);
+  const [queueIndex, setQueueIndex] = useState(0);
+  const itemsOfAxis1 = (v: string) =>
+    props.items.filter((i) => itemVariation(i)?.axis1 === v);
+  const cartQtyOf = (items: Item[]) =>
+    items.reduce((s, i) => s + (props.cart[i.id] ?? 0), 0);
+  const cartItems = props.items.filter((i) => (props.cart[i.id] ?? 0) > 0);
+  // 在庫が残っているか、カート投入済み（取り消し・加算の対象）なら選べる。
+  // カート内数量が残在庫に達している品目はこれ以上加算できない
+  const addable = (item: Item | null): item is Item => {
+    if (item === null) return false;
+    const remaining = props.remainingOf(item);
+    return remaining === null || remaining > (props.cart[item.id] ?? 0);
+  };
   const stockLabel = (items: Item[]) => {
-    if (items.some((i) => props.remainingOf(i) === null)) return '在庫無制限';
+    const cartQty = cartQtyOf(items);
+    const cartLabel = cartQty > 0 ? `・カート×${cartQty}` : '';
+    if (items.some((i) => props.remainingOf(i) === null)) return `在庫無制限${cartLabel}`;
     const total = items.reduce((s, i) => s + Math.max(0, props.remainingOf(i) ?? 0), 0);
-    return total > 0 ? `残${total}` : '完売';
+    return `${total > 0 ? `残${total}` : '完売'}${cartLabel}`;
   };
   const choiceButton = (
-    value: string, selectedValue: string | null, items: Item[], onPick: () => void,
+    value: string, selected: boolean, items: Item[], onPick: () => void,
   ) => {
-    const disabled = items.length === 0 || items.every((i) => !selectable(i));
+    const disabled = !selected && (items.length === 0 || items.every((i) => !addable(i)));
     return (
       <Button
         key={value}
-        className={selectedValue === value ? 'tchoice-btn tbtn-selected' : 'tchoice-btn'}
-        aria-pressed={selectedValue === value}
+        className={selected ? 'tchoice-btn tbtn-selected' : 'tchoice-btn'}
+        aria-pressed={selected}
         disabled={disabled}
         onClick={onPick}
       >
@@ -1379,55 +1399,134 @@ function VariationSelectScreen(props: {
       </Button>
     );
   };
-  const pickAxis1 = (v: string) => {
-    setAxis1(v);
-    setAxis2(null);
-    const groupItems = props.items.filter((i) => itemVariation(i)?.axis1 === v);
-    // 軸2を持つ品目が無ければ（色なし等）色画面を挟まず数量設定へ
-    if (!groupItems.some((i) => itemVariation(i)?.axis2)) {
+  // カート投入済み内訳（個別取消つき）
+  const cartList = (items: Item[]) => items.length === 0 ? null : (
+    <div className="tvariation-cart">
+      <div className="tvariation-axis-name">カート投入済み</div>
+      {items.map((item) => {
+        const v = itemVariation(item);
+        const label = [v?.axis1, v?.axis2].filter(Boolean).join('・') || item.name;
+        return (
+          <div key={item.id} className="tvariation-cart-row">
+            <span className="tvariation-cart-name">{label}</span>
+            <span className="tvariation-cart-qty">×{props.cart[item.id] ?? 0}</span>
+            <Button
+              className="tvariation-cart-cancel"
+              aria-label={`${label}をカートから取り消す`}
+              onClick={() => props.onRemoveFromCart(item)}
+            >
+              取消
+            </Button>
+          </div>
+        );
+      })}
+    </div>
+  );
+  const togglePicked = (item: Item) => {
+    setPicked((prev) => {
+      const next = new Set(prev);
+      if (next.has(item.id)) next.delete(item.id);
+      else next.add(item.id);
+      return next;
+    });
+  };
+  const toggleAxis1 = (v: string) => {
+    const groupItems = itemsOfAxis1(v);
+    const hasAxis2 = groupItems.some((i) => itemVariation(i)?.axis2);
+    setSelectedAxis1((prev) => {
+      const next = new Set(prev);
+      if (next.has(v)) next.delete(v);
+      else next.add(v);
+      return next;
+    });
+    if (selectedAxis1.has(v)) {
+      // 選択を外したら、その営業所の今回分も外す
+      setPicked((prev) => new Set([...prev].filter(
+        (id) => !groupItems.some((i) => i.id === id),
+      )));
+    } else if (!hasAxis2) {
+      // 色なし営業所は色画面を挟まずそのまま今回分に入れる
       const item = findVariationItem(props.items, v, '');
-      if (selectable(item)) props.onSelect(item);
+      if (addable(item)) {
+        setPicked((prev) => new Set(prev).add(item.id));
+      }
+    }
+  };
+  const colorQueue = axis1Values.filter(
+    (v) => selectedAxis1.has(v) && itemsOfAxis1(v).some((i) => itemVariation(i)?.axis2),
+  );
+  const apply = () => {
+    props.onApply(props.items.filter((i) => picked.has(i.id)));
+  };
+  const goNextFromAxis1 = () => {
+    if (colorQueue.length === 0) {
+      apply();
       return;
     }
     triggerScanTransition();
-    setStage('axis2');
+    setQueue(colorQueue);
+    setQueueIndex(0);
   };
-  const pickAxis2 = (v: string) => {
-    setAxis2(v);
-    if (axis1 === null) return;
-    const item = findVariationItem(props.items, axis1, v);
-    if (selectable(item)) props.onSelect(item);
-  };
-  const goBackToAxis1 = () => {
-    triggerScanTransition();
-    setStage('axis1');
-  };
-  if (stage === 'axis2' && axis1 !== null) {
+  if (queue !== null) {
+    const axis1 = queue[queueIndex];
     const noneItem = findVariationItem(props.items, axis1, '');
+    const isLast = queueIndex >= queue.length - 1;
     return (
       <FullScreen code="C01AG" title={`${props.group} ${axis2Name}選択`} trackDirty={false} onClose={props.onClose}>
         <ScreenBody>
           <div className="tvariation-layout">
             <div className="tvariation-axis">
-              <div className="tvariation-axis-name">{axis1Name}：{axis1}</div>
+              <div className="tvariation-axis-name">
+                {axis1Name}：{axis1}（{queueIndex + 1}/{queue.length}）
+              </div>
               <div className="tvariation-grid">
-                {axis2Values.map((v) => choiceButton(
-                  v, axis2,
-                  props.items.filter((i) => {
-                    const vi = itemVariation(i);
-                    return vi?.axis1 === axis1 && vi?.axis2 === v;
-                  }),
-                  () => pickAxis2(v),
-                ))}
-                {noneItem && choiceButton('指定なし', axis2 === '' ? '指定なし' : null, [noneItem], () => pickAxis2(''))}
+                {axis2Values.map((v) => {
+                  const item = findVariationItem(props.items, axis1, v);
+                  return choiceButton(
+                    v, item !== null && picked.has(item.id),
+                    item ? [item] : [],
+                    () => { if (item) togglePicked(item); },
+                  );
+                })}
+                {noneItem && choiceButton(
+                  '指定なし', picked.has(noneItem.id), [noneItem],
+                  () => togglePicked(noneItem),
+                )}
               </div>
             </div>
+            {cartList(cartItems.filter((i) => itemVariation(i)?.axis1 === axis1))}
           </div>
         </ScreenBody>
-        <ScreenNote>{axis2Name}を選んでください。完売・取扱のない組み合わせは選べません。</ScreenNote>
+        <ScreenNote>
+          {axis1}の{axis2Name}を選んでください（複数可）。完売・取扱のない組み合わせは選べません。
+          カート投入済みは内訳の「取消」で外せます。
+        </ScreenNote>
         <ScreenActions className="toperation-compact">
-          <Button className="tbtn-stage-back" onClick={goBackToAxis1}>戻る</Button>
+          <Button
+            className="tbtn-stage-back"
+            onClick={() => {
+              triggerScanTransition();
+              if (queueIndex > 0) setQueueIndex(queueIndex - 1);
+              else setQueue(null);
+            }}
+          >
+            戻る
+          </Button>
           <Box sx={{ flex: 1 }} />
+          <Button
+            variant="contained"
+            className="tbtn-set-blink"
+            onClick={() => {
+              if (isLast) {
+                apply();
+                return;
+              }
+              triggerScanTransition();
+              setQueueIndex(queueIndex + 1);
+            }}
+          >
+            {isLast ? '確定' : '次へ'}
+          </Button>
         </ScreenActions>
       </FullScreen>
     );
@@ -1440,16 +1539,15 @@ function VariationSelectScreen(props: {
             <div className="tvariation-axis-name">{axis1Name}</div>
             <div className="tvariation-grid">
               {axis1Values.map((v) => choiceButton(
-                v, axis1,
-                props.items.filter((i) => itemVariation(i)?.axis1 === v),
-                () => pickAxis1(v),
+                v, selectedAxis1.has(v), itemsOfAxis1(v), () => toggleAxis1(v),
               ))}
               {axis1Values.length === 0 && props.items.map((item) => (
                 <Button
                   key={item.id}
-                  className="tchoice-btn"
-                  disabled={!selectable(item)}
-                  onClick={() => props.onSelect(item)}
+                  className={picked.has(item.id) ? 'tchoice-btn tbtn-selected' : 'tchoice-btn'}
+                  aria-pressed={picked.has(item.id)}
+                  disabled={!picked.has(item.id) && !addable(item)}
+                  onClick={() => togglePicked(item)}
                 >
                   <span>{item.name}</span>
                   <span className="tchoice-sub">{stockLabel([item])}</span>
@@ -1457,12 +1555,24 @@ function VariationSelectScreen(props: {
               ))}
             </div>
           </div>
+          {cartList(cartItems)}
         </div>
       </ScreenBody>
-      <ScreenNote>{axis1Name}を選んでください。完売の{axis1Name}は選べません。</ScreenNote>
+      <ScreenNote>
+        {axis1Name}を選んでください（複数可）。完売の{axis1Name}は選べません。
+        カート投入済みは内訳の「取消」で外せます。
+      </ScreenNote>
       <ScreenActions className="toperation-compact">
         <Button onClick={props.onClose}>戻る</Button>
         <Box sx={{ flex: 1 }} />
+        <Button
+          variant="contained"
+          className={selectedAxis1.size > 0 || picked.size > 0 ? 'tbtn-set-blink' : undefined}
+          disabled={selectedAxis1.size === 0 && picked.size === 0}
+          onClick={goNextFromAxis1}
+        >
+          {colorQueue.length === 0 && (selectedAxis1.size > 0 || picked.size > 0) ? '確定' : '次へ'}
+        </Button>
       </ScreenActions>
     </FullScreen>
   );
@@ -1662,8 +1772,14 @@ function DiscountDefScreen(props: {
                     aria-pressed={pendingAll}
                     aria-label="全商品に適用"
                     onClick={() => {
-                      setPendingAll(true);
-                      setPendingIds(candidates.map((i) => i.id));
+                      // トグル: オンで個別も全選択、オフで個別も全解除（0件）
+                      if (pendingAll) {
+                        setPendingAll(false);
+                        setPendingIds([]);
+                      } else {
+                        setPendingAll(true);
+                        setPendingIds(candidates.map((i) => i.id));
+                      }
                     }}
                   >
                     選択
@@ -2903,6 +3019,9 @@ function ItemScreen(props: {
                     variationAxis2Name: variation.axis2Name.trim() || undefined,
                     variationAxis2: variation.axis2.trim() || undefined,
                   }
+                : {}),
+              ...(props.initial?.paymentRestriction
+                ? { paymentRestriction: props.initial.paymentRestriction }
                 : {}),
               archived: props.initial?.archived ?? false,
               updatedAt: Date.now(),
@@ -4175,7 +4294,7 @@ export default function App() {
   const currentEvent = eventsState.events.find((e) => e.id === eventId) ?? null;
   const eventData = eventId
     ? getEventData(eventId, mode ?? undefined)
-    : { items: [], discounts: [], entries: [], loaded: false };
+    : { items: [], discounts: [], paymentRestrictions: [], entries: [], loaded: false };
   // 他モードのイベント別配分（未受け渡し残高の可視化用）
   const otherModeAggregates = otherModes.map((m) => {
     const savedNames = usersByMode[m].users.map((u) => u.name);
@@ -5655,7 +5774,12 @@ export default function App() {
       cart={cart}
       remainingOf={(item) => remainingStock(item, agg, eventData.items)}
       onClose={() => setVariationGroup(null)}
-      onSelect={(item) => { setVariationGroup(null); setQtyTargetId(item.id); }}
+      onApply={(items) => {
+        setCart(addVariationSelection(cart, items));
+        setVariationGroup(null);
+        if (items.length > 0) setNotice(`${variationGroup} ${items.length}点をカートへ登録しました`);
+      }}
+      onRemoveFromCart={(item) => setCartQty(item.id, 0)}
     />
   )}
   {!confirmOpen && variationGroup === null && qtyScreenNode}
