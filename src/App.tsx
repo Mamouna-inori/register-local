@@ -28,6 +28,9 @@ import {
   countsTotal,
   emptyCounts,
   isDiscountItem,
+  discountTargetSelection,
+  discountTargetsAll,
+  toggleDiscountTarget,
   isSetItem,
   itemRecipients,
   keypadNextValue,
@@ -1321,14 +1324,16 @@ function discountTargetLabel(def: Item, items: Item[]): string {
   const ids = def.discountItemIds ?? [];
   if (ids.length === 0) return '全商品';
   const names = ids.map((id) => items.find((i) => i.id === id)?.name ?? '（不明）');
-  return `特定の商品のみ（${ids.length}件）: ${names.join('・')}`;
+  return `対象（${ids.length}件）: ${names.join('・')}`;
 }
 
 
 /**
  * バリエーション選択画面（C01AG）。レジ画面でグループ項目を押すと開き、
- * 軸1（営業所等）→軸2（色等）の組み合わせを選んで数量設定へ進む。
- * 存在しない組み合わせ・完売の組み合わせは選択不可（カート内は可）。
+ * 軸1（営業所等）選択画面→軸2（色等）選択画面と画面を分けて遷移し、
+ * 組み合わせを選んで数量設定へ進む。軸2を持たない品目（色なし等）は
+ * 軸1の選択でそのまま数量設定へ。存在しない組み合わせ・完売の
+ * 組み合わせは選択不可（カート内は可）。戻るは色→営業所→レジの階層。
  */
 function VariationSelectScreen(props: {
   group: string;
@@ -1341,20 +1346,15 @@ function VariationSelectScreen(props: {
   const axis1Values = variationAxisValues(props.items, 1);
   const axis2Values = variationAxisValues(props.items, 2);
   const inCartItem = props.items.find((i) => (props.cart[i.id] ?? 0) > 0);
+  const [stage, setStage] = useState<'axis1' | 'axis2'>('axis1');
   const [axis1, setAxis1] = useState<string | null>(
-    () => (inCartItem ? itemVariation(inCartItem)?.axis1 || null : axis1Values.length === 1 ? axis1Values[0] : null),
+    () => (inCartItem ? itemVariation(inCartItem)?.axis1 || null : null),
   );
   const [axis2, setAxis2] = useState<string | null>(
     () => (inCartItem ? itemVariation(inCartItem)?.axis2 || null : null),
   );
   const axis1Name = props.items.map((i) => itemVariation(i)?.axis1Name).find(Boolean) ?? '種類';
   const axis2Name = props.items.map((i) => itemVariation(i)?.axis2Name).find(Boolean) ?? '色・種類';
-  const hasAxis2 = axis2Values.length > 0;
-  // 軸2を持たない品目（色なし等）は軸1だけで確定できる
-  const selected = axis1 !== null
-    ? findVariationItem(props.items, axis1, axis2 ?? '')
-      ?? (hasAxis2 && axis2 === null ? null : null)
-    : null;
   const selectable = (item: Item | null): item is Item =>
     item !== null && ((props.remainingOf(item) ?? 1) > 0 || (props.cart[item.id] ?? 0) > 0);
   const stockLabel = (items: Item[]) => {
@@ -1362,15 +1362,14 @@ function VariationSelectScreen(props: {
     const total = items.reduce((s, i) => s + Math.max(0, props.remainingOf(i) ?? 0), 0);
     return total > 0 ? `残${total}` : '完売';
   };
-  const axisButton = (
+  const choiceButton = (
     value: string, selectedValue: string | null, items: Item[], onPick: () => void,
   ) => {
-    const disabled = items.length === 0 ||
-      (items.every((i) => !selectable(i)));
+    const disabled = items.length === 0 || items.every((i) => !selectable(i));
     return (
       <Button
         key={value}
-        className={selectedValue === value ? 'tchoice-btn tbtn-immediate tbtn-selected' : 'tchoice-btn tbtn-immediate'}
+        className={selectedValue === value ? 'tchoice-btn tbtn-selected' : 'tchoice-btn'}
         aria-pressed={selectedValue === value}
         disabled={disabled}
         onClick={onPick}
@@ -1380,22 +1379,75 @@ function VariationSelectScreen(props: {
       </Button>
     );
   };
+  const pickAxis1 = (v: string) => {
+    setAxis1(v);
+    setAxis2(null);
+    const groupItems = props.items.filter((i) => itemVariation(i)?.axis1 === v);
+    // 軸2を持つ品目が無ければ（色なし等）色画面を挟まず数量設定へ
+    if (!groupItems.some((i) => itemVariation(i)?.axis2)) {
+      const item = findVariationItem(props.items, v, '');
+      if (selectable(item)) props.onSelect(item);
+      return;
+    }
+    triggerScanTransition();
+    setStage('axis2');
+  };
+  const pickAxis2 = (v: string) => {
+    setAxis2(v);
+    if (axis1 === null) return;
+    const item = findVariationItem(props.items, axis1, v);
+    if (selectable(item)) props.onSelect(item);
+  };
+  const goBackToAxis1 = () => {
+    triggerScanTransition();
+    setStage('axis1');
+  };
+  if (stage === 'axis2' && axis1 !== null) {
+    const noneItem = findVariationItem(props.items, axis1, '');
+    return (
+      <FullScreen code="C01AG" title={`${props.group} ${axis2Name}選択`} trackDirty={false} onClose={props.onClose}>
+        <ScreenBody>
+          <div className="tvariation-layout">
+            <div className="tvariation-axis">
+              <div className="tvariation-axis-name">{axis1Name}：{axis1}</div>
+              <div className="tvariation-grid">
+                {axis2Values.map((v) => choiceButton(
+                  v, axis2,
+                  props.items.filter((i) => {
+                    const vi = itemVariation(i);
+                    return vi?.axis1 === axis1 && vi?.axis2 === v;
+                  }),
+                  () => pickAxis2(v),
+                ))}
+                {noneItem && choiceButton('指定なし', axis2 === '' ? '指定なし' : null, [noneItem], () => pickAxis2(''))}
+              </div>
+            </div>
+          </div>
+        </ScreenBody>
+        <ScreenNote>{axis2Name}を選んでください。完売・取扱のない組み合わせは選べません。</ScreenNote>
+        <ScreenActions className="toperation-compact">
+          <Button className="tbtn-stage-back" onClick={goBackToAxis1}>戻る</Button>
+          <Box sx={{ flex: 1 }} />
+        </ScreenActions>
+      </FullScreen>
+    );
+  }
   return (
-    <FullScreen code="C01AG" title={`${props.group} バリエーション選択`} trackDirty={false} onClose={props.onClose}>
+    <FullScreen code="C01AG" title={`${props.group} ${axis1Name}選択`} trackDirty={false} onClose={props.onClose}>
       <ScreenBody>
         <div className="tvariation-layout">
           <div className="tvariation-axis">
             <div className="tvariation-axis-name">{axis1Name}</div>
             <div className="tvariation-grid">
-              {axis1Values.map((v) => axisButton(
+              {axis1Values.map((v) => choiceButton(
                 v, axis1,
                 props.items.filter((i) => itemVariation(i)?.axis1 === v),
-                () => { setAxis1(v); setAxis2(null); },
+                () => pickAxis1(v),
               ))}
               {axis1Values.length === 0 && props.items.map((item) => (
                 <Button
                   key={item.id}
-                  className={selected?.id === item.id ? 'tchoice-btn tbtn-immediate tbtn-selected' : 'tchoice-btn tbtn-immediate'}
+                  className="tchoice-btn"
                   disabled={!selectable(item)}
                   onClick={() => props.onSelect(item)}
                 >
@@ -1405,58 +1457,16 @@ function VariationSelectScreen(props: {
               ))}
             </div>
           </div>
-          {hasAxis2 && (
-            <div className="tvariation-axis">
-              <div className="tvariation-axis-name">{axis2Name}</div>
-              <div className="tvariation-grid">
-                {axis2Values.map((v) => axisButton(
-                  v, axis2,
-                  axis1 === null ? [] : props.items.filter((i) => {
-                    const vi = itemVariation(i);
-                    return vi?.axis1 === axis1 && vi?.axis2 === v;
-                  }),
-                  () => setAxis2(v),
-                ))}
-                {axis1 !== null && findVariationItem(props.items, axis1, '') && (
-                  <Button
-                    className={axis2 === '' ? 'tchoice-btn tbtn-immediate tbtn-selected' : 'tchoice-btn tbtn-immediate'}
-                    aria-pressed={axis2 === ''}
-                    disabled={!selectable(findVariationItem(props.items, axis1, ''))}
-                    onClick={() => setAxis2('')}
-                  >
-                    <span>指定なし</span>
-                    <span className="tchoice-sub">{stockLabel([findVariationItem(props.items, axis1, '')!])}</span>
-                  </Button>
-                )}
-              </div>
-            </div>
-          )}
-          {selected && (
-            <ScreenNote>
-              選択中: {selected.name}（{yen(selected.price)}・{stockLabel([selected])}
-              {(props.cart[selected.id] ?? 0) > 0 ? `・カート×${props.cart[selected.id]}` : ''}）
-            </ScreenNote>
-          )}
         </div>
       </ScreenBody>
-      <ScreenNote>{axis1Name}{hasAxis2 ? `と${axis2Name}` : ''}を選んでください。完売・取扱のない組み合わせは選べません。</ScreenNote>
-      <ConfirmGuide verb="選択後" action="確定" />
+      <ScreenNote>{axis1Name}を選んでください。完売の{axis1Name}は選べません。</ScreenNote>
       <ScreenActions className="toperation-compact">
         <Button onClick={props.onClose}>戻る</Button>
         <Box sx={{ flex: 1 }} />
-        <Button
-          variant="contained"
-          className={selectable(selected) ? 'tbtn-set-blink' : undefined}
-          disabled={!selectable(selected)}
-          onClick={() => { if (selectable(selected)) props.onSelect(selected); }}
-        >
-          確定
-        </Button>
       </ScreenActions>
     </FullScreen>
   );
 }
-
 
 /**
  * 値引き選択画面（C01AE）。会計確認から開き、登録済み値引きを選んで
@@ -1564,7 +1574,7 @@ function DiscountDefScreen(props: {
     .map((id) => props.items.find((i) => i.id === id)?.name ?? '（不明）');
   const targetSummary = allItems
     ? '全商品'
-    : `特定の商品のみ（${targetIds.length}件）: ${targetNames.join('・') || '未選択'}`;
+    : `対象（${targetIds.length}件）: ${targetNames.join('・') || '未選択'}`;
   const pendingNames = pendingIds
     .map((id) => props.items.find((i) => i.id === id)?.name ?? '（不明）');
   const pendingNote = pendingAll
@@ -1591,8 +1601,12 @@ function DiscountDefScreen(props: {
               label="適用対象"
               value={targetSummary}
               onOpen={() => {
-                setPendingAll(allItems);
-                setPendingIds(allItems ? [] : [...targetIds]);
+                const sel = discountTargetSelection(
+                  candidates.map((i) => i.id),
+                  allItems ? [] : targetIds,
+                );
+                setPendingAll(sel.all);
+                setPendingIds(sel.ids);
                 setOpenTargets(true);
               }}
             />
@@ -1646,34 +1660,19 @@ function DiscountDefScreen(props: {
                   <Button
                     className={pendingAll ? 'tsetting-label tbtn-immediate tbtn-selected' : 'tsetting-label tbtn-immediate'}
                     aria-pressed={pendingAll}
-                    aria-label="全商品を選択"
-                    onClick={() => setPendingAll(true)}
+                    aria-label="全商品に適用"
+                    onClick={() => {
+                      setPendingAll(true);
+                      setPendingIds(candidates.map((i) => i.id));
+                    }}
                   >
                     選択
                   </Button>
                 </div>
                 <div className="tsetting-value">
                   <div className={pendingAll ? 'tsetting-value-inner tdiscount-target-value-selected' : 'tsetting-value-inner'}>
-                    <span className="tsetting-value-text">全商品</span>
+                    <span className="tsetting-value-text">全商品に適用</span>
                     <span className="tdiscount-target-state">{pendingAll ? '対象' : '対象外'}</span>
-                  </div>
-                </div>
-              </div>
-              <div className="tsetting-row">
-                <div className="tsetting-btncell">
-                  <Button
-                    className={!pendingAll ? 'tsetting-label tbtn-immediate tbtn-selected' : 'tsetting-label tbtn-immediate'}
-                    aria-pressed={!pendingAll}
-                    aria-label="特定の商品のみを選択"
-                    onClick={() => setPendingAll(false)}
-                  >
-                    選択
-                  </Button>
-                </div>
-                <div className="tsetting-value">
-                  <div className={!pendingAll ? 'tsetting-value-inner tdiscount-target-value-selected' : 'tsetting-value-inner'}>
-                    <span className="tsetting-value-text">特定の商品のみ（{pendingIds.length}件選択中）</span>
-                    <span className="tdiscount-target-state">{!pendingAll ? '対象' : '対象外'}</span>
                   </div>
                 </div>
               </div>
@@ -1682,7 +1681,7 @@ function DiscountDefScreen(props: {
           <div className="tsetting-table-wrap" ref={pager.ref} style={{ overflow: 'hidden', flex: 1, minHeight: 0 }}>
             <div className="tsetting-table">
               {candidates.slice(pager.start, pager.end).map((item) => {
-                const selected = !pendingAll && pendingIds.includes(item.id);
+                const selected = pendingIds.includes(item.id);
                 return (
                   <div className="tsetting-row" key={item.id}>
                     <div className="tsetting-btncell">
@@ -1690,10 +1689,11 @@ function DiscountDefScreen(props: {
                         className={selected ? 'tsetting-label tbtn-immediate tbtn-selected' : 'tsetting-label tbtn-immediate'}
                         aria-pressed={selected}
                         aria-label={`${item.name}を対象に選択`}
-                        disabled={pendingAll}
-                        onClick={() => setPendingIds((prev) =>
-                          selected ? prev.filter((id) => id !== item.id) : [...prev, item.id],
-                        )}
+                        onClick={() => {
+                          const next = toggleDiscountTarget(pendingIds, item.id);
+                          setPendingIds(next);
+                          setPendingAll(discountTargetsAll(candidates.map((i) => i.id), next));
+                        }}
                       >
                         選択
                       </Button>
@@ -1704,7 +1704,7 @@ function DiscountDefScreen(props: {
                           {item.name}{item.archived ? '（アーカイブ済み）' : ''}（{yen(item.price)}）
                         </span>
                         <span className="tdiscount-target-state">
-                          {pendingAll ? '全件対象' : selected ? '対象' : '対象外'}
+                          {selected ? '対象' : '対象外'}
                         </span>
                       </div>
                     </div>
@@ -5128,17 +5128,6 @@ export default function App() {
               </Box>
             </Box>
           </Box>
-          {!confirmOpen && variationGroup !== null && (
-            <VariationSelectScreen
-              group={variationGroup}
-              items={eventData.items.filter((i) => !i.archived && itemVariation(i)?.group === variationGroup)}
-              cart={cart}
-              remainingOf={(item) => remainingStock(item, agg, eventData.items)}
-              onClose={() => setVariationGroup(null)}
-              onSelect={(item) => { setVariationGroup(null); setQtyTargetId(item.id); }}
-            />
-          )}
-          {!confirmOpen && variationGroup === null && qtyScreenNode}
           </>
         )}
 
@@ -5651,7 +5640,7 @@ export default function App() {
 
   const subScreenOpen = Boolean(
     checkoutOpen || confirmOpen || changeResult || reserveOpen || withdrawOpen || adjustOpen || transferOpen ||
-    settlementPay || itemScreen || discountDefScreen || eventScreenOpen || cancelTarget ||
+    settlementPay || variationGroup || (qtyTargetId && !confirmOpen) || itemScreen || discountDefScreen || eventScreenOpen || cancelTarget ||
     userNameScreen || userManageOpen || modeAddOpen || peerOpen,
   );
   const renderSubScreen = () => (
@@ -5659,6 +5648,17 @@ export default function App() {
   {peerOpen && (
     <PeerScreen isGuest={isGuest} origin={peerOrigin ?? 'menu'} initialView={peerInitialView} onClose={() => { setPeerOrigin(null); setPeerInitialView(undefined); }} onNotice={setNotice} />
   )}
+  {variationGroup !== null && (
+    <VariationSelectScreen
+      group={variationGroup}
+      items={eventData.items.filter((i) => !i.archived && itemVariation(i)?.group === variationGroup)}
+      cart={cart}
+      remainingOf={(item) => remainingStock(item, agg, eventData.items)}
+      onClose={() => setVariationGroup(null)}
+      onSelect={(item) => { setVariationGroup(null); setQtyTargetId(item.id); }}
+    />
+  )}
+  {!confirmOpen && variationGroup === null && qtyScreenNode}
   {confirmOpen && user && eventId && (
     <CartConfirmScreen
       lines={cartLines}
@@ -6015,6 +6015,8 @@ export default function App() {
         'sub',
         checkoutOpen ? 'checkout' : '',
         confirmOpen ? 'confirm' : '',
+        variationGroup ? `variation-${variationGroup}` : '',
+        qtyTargetId ? `qty-${qtyTargetId}` : '',
         discountSelectOpen ? 'discount-select' : '',
         discountEditDef ? `discount-input-${discountEditDef.id}` : '',
         changeResult ? 'change' : '',

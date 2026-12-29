@@ -179,6 +179,31 @@ export function isDiscountItem(item: Item): boolean {
   return item.kind === 'discount';
 }
 
+/**
+ * 値引き適用対象の選択状態（C07AG）。
+ * 保存表現は従来通り: 全商品対象は discountItemIds 未設定・空、
+ * 個別対象は選択ID配列。設定画面では全適用時も個別行を全て選択状態にし、
+ * 個別を1つ外すと全適用は解除、個別を全部選ぶと全適用として扱う。
+ */
+export function discountTargetsAll(candidateIds: string[], selectedIds: string[]): boolean {
+  return candidateIds.length > 0 && candidateIds.every((id) => selectedIds.includes(id));
+}
+
+export function discountTargetSelection(
+  candidateIds: string[],
+  storedIds: string[] | undefined,
+): { all: boolean; ids: string[] } {
+  const stored = storedIds ?? [];
+  if (stored.length === 0) return { all: true, ids: [...candidateIds] };
+  return { all: discountTargetsAll(candidateIds, stored), ids: [...stored] };
+}
+
+export function toggleDiscountTarget(selectedIds: string[], id: string): string[] {
+  return selectedIds.includes(id)
+    ? selectedIds.filter((x) => x !== id)
+    : [...selectedIds, id];
+}
+
 /** 受取人リストの正規化（文字列のみ・重複除去・空除去） */
 export function normalizeRecipients(value: unknown): string[] {
   const out: string[] = [];
