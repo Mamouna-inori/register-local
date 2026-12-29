@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { makeChange, makePartialChange, settleAllocation } from './money';
-import { DENOMINATIONS, countsPieces, countsTotal, emptyCounts, fwDigits, normalizeCounts, yen } from './types';
+import { DENOMINATIONS, countsPieces, countsTotal, emptyCounts, fwDigits, keypadNextValue, normalizeCounts, yen } from './types';
 
 describe('makeChange', () => {
   it('0円は空', () => {
@@ -207,6 +207,15 @@ describe('全角数字表示', () => {
     expect(fwDigits('C01AF 12,345.6 Labo')).toBe('Ｃ０１ＡＦ １２,３４５.６ Ｌａｂｏ');
     expect(fwDigits(2026)).toBe('２０２６');
     expect(fwDigits('数字なし')).toBe('数字なし');
+  });
+  it('keypadNextValueは初回入力で初期値を置換し、以降は末尾追加', () => {
+    expect(keypadNextValue(1, '2', true)).toBe(2);
+    expect(keypadNextValue(2, '2', false)).toBe(22);
+    expect(keypadNextValue(1, '1', true)).toBe(1);
+    expect(keypadNextValue(1, '2', false)).toBe(12);
+    expect(keypadNextValue(0, '5', true)).toBe(5);
+    expect(keypadNextValue(99999999, '9', false)).toBeNull();
+    expect(keypadNextValue(99999999, '9', true)).toBe(9);
   });
   it('yenは全角数字＋カンマ＋円', () => {
     expect(yen(12345)).toBe('１２,３４５円');

@@ -1,7 +1,7 @@
 // 自前UIコンポーネント（E233系TIMSモニタ再現）。MUI/Emotionは使わない。
 // 見た目は tims.css の単色ベベルボタン・スレート地・黒帯で構成する。
 import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { fwDigits } from './lib/types';
+import { fwDigits, keypadNextValue } from './lib/types';
 
 /**
  * exeの_Blinkは押下ボタン自体の点滅ではない。選択肢を押すと設定ボタン
@@ -694,10 +694,16 @@ export function AmountKeypad(
   },
 ) {
   const settingConfirm = useContext(SettingConfirmContext);
-  const MAX = 99999999; // 8桁まで
+  // 開いた直後の初回数字入力は初期値を置換する（数量1で2→12になる問題の修正）。
+  // −/+等の外部変更が先に来たら通常編集状態へ移る。
+  const freshRef = useRef(true);
+  const lastRef = useRef(props.value);
+  useEffect(() => {
+    if (props.value !== lastRef.current) { freshRef.current = false; lastRef.current = props.value; }
+  });
   const append = (digits: string) => {
-    const next = Number(`${props.value || ''}${digits}`);
-    if (next <= MAX) props.onChange(next);
+    const next = keypadNextValue(props.value, digits, freshRef.current);
+    if (next !== null) { freshRef.current = false; lastRef.current = next; props.onChange(next); }
   };
   return (
     <div className="tkeypad">
@@ -712,7 +718,7 @@ export function AmountKeypad(
         confirmDisabled={props.confirmDisabled ?? (props.onConfirm ? undefined : settingConfirm?.disabled)}
         ariaLabel={`${props.label}テンキー`}
         onDigit={append}
-        onClear={() => props.onChange(0)}
+        onClear={() => { freshRef.current = false; lastRef.current = 0; props.onChange(0); }}
         onConfirm={props.onConfirm ?? settingConfirm?.confirm}
       />
     </div>
@@ -1158,6 +1164,7 @@ export function PriceField(
 ) {
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(props.value);
+  const freshRef = useRef(true);
   const press = usePressTransition();
   const [pressKey, setPressKey] = useState('');
   const idRef = useRef(0);
@@ -1170,6 +1177,7 @@ export function PriceField(
   };
   useEffect(() => {
     if (!open) return;
+    freshRef.current = true;
     openSelectScreens += 1;
     idRef.current = -(++selectScreenSeq);
     window.history.pushState(
@@ -1179,11 +1187,10 @@ export function PriceField(
     const onPop = () => setOpen(false);
     const onKey = (e: KeyboardEvent) => {
       if (/^[0-9]$/.test(e.key)) {
-        setPending((v) => {
-          const next = Number(`${v || ''}${e.key}`);
-          return next <= 99999999 ? next : v;
-        });
+        const fresh = freshRef.current; freshRef.current = false;
+        setPending((v) => keypadNextValue(v, e.key, fresh) ?? v);
       } else if (e.key === 'Backspace') {
+        freshRef.current = false;
         setPending((v) => Math.trunc(v / 10));
       }
     };
@@ -1324,6 +1331,7 @@ export function DateSettingField(
 ) {
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState('');
+  const freshRef = useRef(true);
   const parsed = (() => {
     if (!/^\d{8}$/.test(pending)) return null;
     const y = Number(pending.slice(0, 4));
@@ -1350,6 +1358,7 @@ export function DateSettingField(
         separator={props.separator}
         onOpen={() => {
           setPending(props.value.replace(/-/g, ''));
+          freshRef.current = true;
           setOpen(true);
         }}
       />
@@ -1374,8 +1383,10 @@ export function DateSettingField(
           }}
           onKeyDown={(e) => {
             if (/^[0-9]$/.test(e.key)) {
-              setPending((v) => (v.length < 8 ? v + e.key : v));
+              if (freshRef.current) { freshRef.current = false; setPending(e.key); }
+              else setPending((v) => (v.length < 8 ? v + e.key : v));
             } else if (e.key === 'Backspace') {
+              freshRef.current = false;
               setPending((v) => v.slice(0, -1));
             }
           }}

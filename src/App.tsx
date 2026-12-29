@@ -30,6 +30,7 @@ import {
   isDiscountItem,
   isSetItem,
   itemRecipients,
+  keypadNextValue,
   normalizeCounts,
   yen,
 } from './lib/types';
@@ -504,6 +505,7 @@ function CountsEditor(props: {
   // ＋/−増減に加え、金種の行を押すと全画面テンキーで枚数を直接設定できる
   const [editing, setEditing] = useState<number | null>(null);
   const [pending, setPending] = useState(0);
+  const freshRef = useRef(true);
   const press = usePressTransition();
   const value = normalizeCounts(props.value);
   const setCount = (denom: number, n: number) => {
@@ -537,7 +539,7 @@ function CountsEditor(props: {
                 <tr
                   key={d}
                   className={over ? 'tover tcount-row' : 'tcount-row'}
-                  onClick={() => press.run(() => { setPending(count); setEditing(d); })}
+                  onClick={() => press.run(() => { setPending(count); freshRef.current = true; setEditing(d); })}
                   aria-label={`${d.toLocaleString()}円 ${count}枚。押して枚数設定`}
                 >
                   <td className="num tcount-denom">
@@ -588,11 +590,10 @@ function CountsEditor(props: {
           onSet={() => setCount(editing, pending)}
           onKeyDown={(e) => {
             if (/^[0-9]$/.test(e.key)) {
-              setPending((v) => {
-                const next = Number(`${v || ''}${e.key}`);
-                return next <= 99999999 ? next : v;
-              });
+              const fresh = freshRef.current; freshRef.current = false;
+              setPending((v) => keypadNextValue(v, e.key, fresh) ?? v);
             } else if (e.key === 'Backspace') {
+              freshRef.current = false;
               setPending((v) => Math.trunc(v / 10));
             }
           }}
@@ -1074,6 +1075,7 @@ function QuantityScreen(props: {
   onSet: (qty: number) => void;
 }) {
   const [qty, setQty] = useState(props.initialQty);
+  const freshRef = useRef(true);
   const over = props.maxQty !== null && qty > props.maxQty;
   const clamp = (n: number) => Math.max(0, Math.min(9999, Math.trunc(n) || 0));
   return (
@@ -1090,8 +1092,10 @@ function QuantityScreen(props: {
       onSet={() => props.onSet(qty)}
       onKeyDown={(e) => {
         if (/^[0-9]$/.test(e.key)) {
-          setQty((v) => clamp(Number(`${v || ''}${e.key}`)));
+          const fresh = freshRef.current; freshRef.current = false;
+          setQty((v) => clamp(keypadNextValue(v, e.key, fresh, 9999) ?? v));
         } else if (e.key === 'Backspace') {
+          freshRef.current = false;
           setQty((v) => Math.trunc(v / 10));
         }
       }}
@@ -1116,7 +1120,7 @@ function QuantityScreen(props: {
                       size="small"
                       aria-label="数量を1点減らす"
                       disabled={qty <= 0}
-                      onClick={() => setQty((v) => clamp(v - 1))}
+                      onClick={() => { freshRef.current = false; setQty((v) => clamp(v - 1)); }}
                     >
                       <RemoveIcon />
                     </IconButton>
@@ -1124,7 +1128,7 @@ function QuantityScreen(props: {
                     <IconButton
                       size="small"
                       aria-label="数量を1点増やす"
-                      onClick={() => setQty((v) => clamp(v + 1))}
+                      onClick={() => { freshRef.current = false; setQty((v) => clamp(v + 1)); }}
                     >
                       <AddIcon />
                     </IconButton>
@@ -1605,19 +1609,18 @@ function DiscountScreen(props: {
   onSet: (discount: number) => void;
 }) {
   const [value, setValue] = useState(props.initial);
+  const freshRef = useRef(true);
   const payable = Math.max(0, props.subtotal - value);
   const press = usePressTransition();
   const over = value > props.subtotal;
   const append = (d: string) => {
-    setValue((v) => {
-      const next = Number(`${v || ''}${d}`);
-      return next <= 99999999 ? next : v;
-    });
+    const fresh = freshRef.current; freshRef.current = false;
+    setValue((v) => keypadNextValue(v, d, fresh) ?? v);
   };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (/^[0-9]$/.test(e.key)) append(e.key);
-      else if (e.key === 'Backspace') setValue((v) => Math.trunc(v / 10));
+      else if (e.key === 'Backspace') { freshRef.current = false; setValue((v) => Math.trunc(v / 10)); }
       else if (e.key === 'Enter') press.run(() => props.onSet(value));
     };
     window.addEventListener('keydown', onKey);
@@ -1651,7 +1654,7 @@ function DiscountScreen(props: {
           <TenKey
             ariaLabel="値引き額テンキー"
             onDigit={append}
-            onClear={() => setValue(0)}
+            onClear={() => { freshRef.current = false; setValue(0); }}
             onConfirm={() => props.onSet(value)}
           />
         </div>
@@ -2530,6 +2533,7 @@ function ItemScreen(props: {
   >(null);
   const [pendingName, setPendingName] = useState('');
   const [pendingStock, setPendingStock] = useState(0);
+  const freshRef = useRef(true);
   const [pendingQty, setPendingQty] = useState<Record<string, number>>({});
   // 構成品候補: 単品のみ（入れ子セット不可）。選択済みのアーカイブ済み品も保持のため含める
   const candidates = props.items.filter(
@@ -2667,6 +2671,7 @@ function ItemScreen(props: {
                 }
                 onOpen={() => {
                   setPendingStock(stock);
+                  freshRef.current = true;
                   setOpenField('stock');
                 }}
                 extra={
@@ -2767,11 +2772,10 @@ function ItemScreen(props: {
           onSet={() => setStock(pendingStock)}
           onKeyDown={(e) => {
             if (/^[0-9]$/.test(e.key)) {
-              setPendingStock((v) => {
-                const next = Number(`${v || ''}${e.key}`);
-                return next <= 99999999 ? next : v;
-              });
+              const fresh = freshRef.current; freshRef.current = false;
+              setPendingStock((v) => keypadNextValue(v, e.key, fresh) ?? v);
             } else if (e.key === 'Backspace') {
+              freshRef.current = false;
               setPendingStock((v) => Math.trunc(v / 10));
             }
           }}

@@ -395,6 +395,14 @@ export function fwDigits(s: string | number): string {
   return String(s).replace(/[0-9A-Za-z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xFEE0));
 }
 
+/** テンキー数字入力の次値。画面を開いた直後（fresh）は初期値を置き換えて
+ * その数字から入力開始し、以降は末尾追加（2026-12-29 Ogawa指摘:
+ * 数量初期値1で2を押すと12になる問題）。上限超過はnull（入力無効）。 */
+export function keypadNextValue(current: number, digit: string, fresh: boolean, max = 99999999): number | null {
+  const next = fresh ? Number(digit) : Number(`${current || ''}${digit}`);
+  return next <= max ? next : null;
+}
+
 export function yen(n: number): string {
   return `${fwDigits((Object.is(n,-0)?0:n).toLocaleString('ja-JP'))}円`;
 }
