@@ -1229,3 +1229,9 @@ table.tsummary-compact th,table.tsummary-compact td{height:24px;padding:1px 6px;
   flex:0 0 auto;align-self:stretch;display:flex;align-items:center;
   border-left:1px solid var(--line);padding:4px 10px;white-space:nowrap;
 }
+
+/* バリエーション選択（C01AG）・設定 */
+.tvariation-layout{display:flex;flex-direction:column;gap:16px;min-height:0}
+.tvariation-axis-name{font-size:18px;color:var(--title);margin-bottom:6px}
+.tvariation-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
+.tvariation-fields{display:flex;flex-direction:column;gap:12px}

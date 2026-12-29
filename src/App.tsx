@@ -31,6 +31,10 @@ import {
   isSetItem,
   itemRecipients,
   keypadNextValue,
+  itemVariation,
+  registerEntries,
+  variationAxisValues,
+  findVariationItem,
   normalizeCounts,
   yen,
 } from './lib/types';
@@ -1320,6 +1324,140 @@ function discountTargetLabel(def: Item, items: Item[]): string {
   return `特定の商品のみ（${ids.length}件）: ${names.join('・')}`;
 }
 
+
+/**
+ * バリエーション選択画面（C01AG）。レジ画面でグループ項目を押すと開き、
+ * 軸1（営業所等）→軸2（色等）の組み合わせを選んで数量設定へ進む。
+ * 存在しない組み合わせ・完売の組み合わせは選択不可（カート内は可）。
+ */
+function VariationSelectScreen(props: {
+  group: string;
+  items: Item[];
+  cart: Record<string, number>;
+  remainingOf: (item: Item) => number | null;
+  onClose: () => void;
+  onSelect: (item: Item) => void;
+}) {
+  const axis1Values = variationAxisValues(props.items, 1);
+  const axis2Values = variationAxisValues(props.items, 2);
+  const inCartItem = props.items.find((i) => (props.cart[i.id] ?? 0) > 0);
+  const [axis1, setAxis1] = useState<string | null>(
+    () => (inCartItem ? itemVariation(inCartItem)?.axis1 || null : axis1Values.length === 1 ? axis1Values[0] : null),
+  );
+  const [axis2, setAxis2] = useState<string | null>(
+    () => (inCartItem ? itemVariation(inCartItem)?.axis2 || null : null),
+  );
+  const axis1Name = props.items.map((i) => itemVariation(i)?.axis1Name).find(Boolean) ?? '種類';
+  const axis2Name = props.items.map((i) => itemVariation(i)?.axis2Name).find(Boolean) ?? '色・種類';
+  const hasAxis2 = axis2Values.length > 0;
+  // 軸2を持たない品目（色なし等）は軸1だけで確定できる
+  const selected = axis1 !== null
+    ? findVariationItem(props.items, axis1, axis2 ?? '')
+      ?? (hasAxis2 && axis2 === null ? null : null)
+    : null;
+  const selectable = (item: Item | null): item is Item =>
+    item !== null && ((props.remainingOf(item) ?? 1) > 0 || (props.cart[item.id] ?? 0) > 0);
+  const stockLabel = (items: Item[]) => {
+    if (items.some((i) => props.remainingOf(i) === null)) return '在庫無制限';
+    const total = items.reduce((s, i) => s + Math.max(0, props.remainingOf(i) ?? 0), 0);
+    return total > 0 ? `残${total}` : '完売';
+  };
+  const axisButton = (
+    value: string, selectedValue: string | null, items: Item[], onPick: () => void,
+  ) => {
+    const disabled = items.length === 0 ||
+      (items.every((i) => !selectable(i)));
+    return (
+      <Button
+        key={value}
+        className={selectedValue === value ? 'tchoice-btn tbtn-immediate tbtn-selected' : 'tchoice-btn tbtn-immediate'}
+        aria-pressed={selectedValue === value}
+        disabled={disabled}
+        onClick={onPick}
+      >
+        <span>{value}</span>
+        <span className="tchoice-sub">{items.length === 0 ? '取扱なし' : stockLabel(items)}</span>
+      </Button>
+    );
+  };
+  return (
+    <FullScreen code="C01AG" title={`${props.group} バリエーション選択`} trackDirty={false} onClose={props.onClose}>
+      <ScreenBody>
+        <div className="tvariation-layout">
+          <div className="tvariation-axis">
+            <div className="tvariation-axis-name">{axis1Name}</div>
+            <div className="tvariation-grid">
+              {axis1Values.map((v) => axisButton(
+                v, axis1,
+                props.items.filter((i) => itemVariation(i)?.axis1 === v),
+                () => { setAxis1(v); setAxis2(null); },
+              ))}
+              {axis1Values.length === 0 && props.items.map((item) => (
+                <Button
+                  key={item.id}
+                  className={selected?.id === item.id ? 'tchoice-btn tbtn-immediate tbtn-selected' : 'tchoice-btn tbtn-immediate'}
+                  disabled={!selectable(item)}
+                  onClick={() => props.onSelect(item)}
+                >
+                  <span>{item.name}</span>
+                  <span className="tchoice-sub">{stockLabel([item])}</span>
+                </Button>
+              ))}
+            </div>
+          </div>
+          {hasAxis2 && (
+            <div className="tvariation-axis">
+              <div className="tvariation-axis-name">{axis2Name}</div>
+              <div className="tvariation-grid">
+                {axis2Values.map((v) => axisButton(
+                  v, axis2,
+                  axis1 === null ? [] : props.items.filter((i) => {
+                    const vi = itemVariation(i);
+                    return vi?.axis1 === axis1 && vi?.axis2 === v;
+                  }),
+                  () => setAxis2(v),
+                ))}
+                {axis1 !== null && findVariationItem(props.items, axis1, '') && (
+                  <Button
+                    className={axis2 === '' ? 'tchoice-btn tbtn-immediate tbtn-selected' : 'tchoice-btn tbtn-immediate'}
+                    aria-pressed={axis2 === ''}
+                    disabled={!selectable(findVariationItem(props.items, axis1, ''))}
+                    onClick={() => setAxis2('')}
+                  >
+                    <span>指定なし</span>
+                    <span className="tchoice-sub">{stockLabel([findVariationItem(props.items, axis1, '')!])}</span>
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+          {selected && (
+            <ScreenNote>
+              選択中: {selected.name}（{yen(selected.price)}・{stockLabel([selected])}
+              {(props.cart[selected.id] ?? 0) > 0 ? `・カート×${props.cart[selected.id]}` : ''}）
+            </ScreenNote>
+          )}
+        </div>
+      </ScreenBody>
+      <ScreenNote>{axis1Name}{hasAxis2 ? `と${axis2Name}` : ''}を選んでください。完売・取扱のない組み合わせは選べません。</ScreenNote>
+      <ConfirmGuide verb="選択後" action="確定" />
+      <ScreenActions className="toperation-compact">
+        <Button onClick={props.onClose}>戻る</Button>
+        <Box sx={{ flex: 1 }} />
+        <Button
+          variant="contained"
+          className={selectable(selected) ? 'tbtn-set-blink' : undefined}
+          disabled={!selectable(selected)}
+          onClick={() => { if (selectable(selected)) props.onSelect(selected); }}
+        >
+          確定
+        </Button>
+      </ScreenActions>
+    </FullScreen>
+  );
+}
+
+
 /**
  * 値引き選択画面（C01AE）。会計確認から開き、登録済み値引きを選んで
  * 金額入力（C01AF）へ進む。複数適用可。適用済みは金額表示＋取消可。
@@ -2528,8 +2666,16 @@ function ItemScreen(props: {
     return out;
   });
   // 案内設定風フォーム: ラベルボタンから各入力画面へ遷移する
+  const [variation, setVariation] = useState({
+    group: props.initial?.variationGroup ?? '',
+    axis1Name: props.initial?.variationAxis1Name ?? '',
+    axis1: props.initial?.variationAxis1 ?? '',
+    axis2Name: props.initial?.variationAxis2Name ?? '',
+    axis2: props.initial?.variationAxis2 ?? '',
+  });
+  const [pendingVariation, setPendingVariation] = useState(variation);
   const [openField, setOpenField] = useState<
-    null | 'name' | 'stock' | 'components'
+    null | 'name' | 'stock' | 'components' | 'variation'
   >(null);
   const [pendingName, setPendingName] = useState('');
   const [pendingStock, setPendingStock] = useState(0);
@@ -2699,6 +2845,17 @@ function ItemScreen(props: {
               />
             </>
           )}
+          <SettingRow
+            separator
+            label="バリエーション"
+            value={variation.group.trim()
+              ? `${variation.group.trim()}（${[variation.axis1, variation.axis2].filter(Boolean).join('・') || '軸未設定'}）`
+              : 'なし'}
+            onOpen={() => {
+              setPendingVariation(variation);
+              setOpenField('variation');
+            }}
+          />
           <UserMultiSelect
             users={props.users} values={recipients} onChange={setRecipients}
             label={isSet ? 'セット受取人（構成品価格が全て0円の場合）' : '売上を受け取る人'}
@@ -2736,6 +2893,15 @@ function ItemScreen(props: {
                     components: selectedComponents.map(({ item, qty }) => ({
                       itemId: item.id, qty,
                     })),
+                  }
+                : {}),
+              ...(variation.group.trim()
+                ? {
+                    variationGroup: variation.group.trim(),
+                    variationAxis1Name: variation.axis1Name.trim() || undefined,
+                    variationAxis1: variation.axis1.trim() || undefined,
+                    variationAxis2Name: variation.axis2Name.trim() || undefined,
+                    variationAxis2: variation.axis2.trim() || undefined,
                   }
                 : {}),
               archived: props.initial?.archived ?? false,
@@ -2784,6 +2950,28 @@ function ItemScreen(props: {
             label="在庫数（初期在庫）" unit="点"
             value={pendingStock} onChange={setPendingStock}
           />
+        </SettingScreen>
+      )}
+      {openField === 'variation' && (
+        <SettingScreen
+          code="C07AB"
+          title="バリエーション設定"
+          note="同じグループ名の商品はレジ画面で1項目に集約され、軸1（営業所等）と軸2（色等）の組み合わせで選べます。グループ名を空にすると通常の商品に戻ります。"
+          onClose={() => setOpenField(null)}
+          onSet={() => setVariation(pendingVariation)}
+        >
+          <div className="tvariation-fields">
+            <TextField label="グループ名（例: バスステッカー）" value={pendingVariation.group}
+              onChange={(e) => setPendingVariation({ ...pendingVariation, group: e.target.value })} />
+            <TextField label="軸1の名前（例: 営業所）" value={pendingVariation.axis1Name}
+              onChange={(e) => setPendingVariation({ ...pendingVariation, axis1Name: e.target.value })} />
+            <TextField label="軸1の値（例: 高津）" value={pendingVariation.axis1}
+              onChange={(e) => setPendingVariation({ ...pendingVariation, axis1: e.target.value })} />
+            <TextField label="軸2の名前（例: 色）" value={pendingVariation.axis2Name}
+              onChange={(e) => setPendingVariation({ ...pendingVariation, axis2Name: e.target.value })} />
+            <TextField label="軸2の値（例: 白。色なしは空）" value={pendingVariation.axis2}
+              onChange={(e) => setPendingVariation({ ...pendingVariation, axis2: e.target.value })} />
+          </div>
         </SettingScreen>
       )}
       {openField === 'components' && (
@@ -3800,6 +3988,8 @@ export default function App() {
   const [discountDefScreen, setDiscountDefScreen] = useState<Item | 'new' | null>(null);
   // 数量設定画面の対象（レジ／会計確認のどちらからでも開く）
   const [qtyTargetId, setQtyTargetId] = useState<string | null>(null);
+  // バリエーション選択画面の対象グループ名（レジ画面から開く）
+  const [variationGroup, setVariationGroup] = useState<string | null>(null);
   // 会計確定後のお釣り表示画面（確定時点のスナップショット）
   const [changeResult, setChangeResult] = useState<ChangeResult | null>(null);
   const [reserveOpen, setReserveOpen] = useState(false);
@@ -4082,7 +4272,7 @@ export default function App() {
   // スマホ幅は1列縦並び（名前左・価格右の1行ボタン56px）、
   // タブレットは3列格子、PCはauto-fill格子。行高はCSSのボタン高に合わせる
   const registerPager = usePager(
-    eventData.items.filter((i) => !i.archived).length,
+    registerEntries(eventData.items.filter((i) => !i.archived)).length,
     () => (window.innerWidth < 600 ? 56 : window.innerWidth >= 900 ? 116 : 104),
     {
       gap: 8,
@@ -4852,7 +5042,40 @@ export default function App() {
                 </Alert>
               ) : (
                 <Box className="titem-grid">
-                  {visibleItems.filter((i) => !i.archived).slice(registerPager.start, registerPager.end).map((item) => {
+                  {registerEntries(visibleItems.filter((i) => !i.archived)).slice(registerPager.start, registerPager.end).map((entry) => {
+                    if (entry.kind === 'group') {
+                      const remainings = entry.items.map((i) => remainingStock(i, agg, eventData.items));
+                      const remaining = remainings.some((r) => r === null)
+                        ? null
+                        : remainings.reduce((s: number, r) => s + Math.max(0, r ?? 0), 0);
+                      const soldOut = remaining !== null && remaining <= 0;
+                      const inCart = entry.items.reduce((s, i) => s + (cart[i.id] ?? 0), 0);
+                      const prices = entry.items.map((i) => i.price);
+                      const priceLabel = Math.min(...prices) === Math.max(...prices)
+                        ? yen(prices[0])
+                        : `${yen(Math.min(...prices))}〜${yen(Math.max(...prices))}`;
+                      return (
+                        <Button
+                          key={`group-${entry.group}`}
+                          className={inCart > 0 ? 'titem-btn tbtn-selected' : 'titem-btn'}
+                          aria-pressed={inCart > 0}
+                          aria-label={`${entry.group} バリエーションを選択`}
+                          disabled={soldOut && inCart === 0}
+                          onClick={() => setVariationGroup(entry.group)}
+                        >
+                          <span className="titem-title">
+                            <span className="titem-name" title={entry.group}>{entry.group}</span>
+                            {remaining !== null && (
+                              <span className="titem-remaining">(残{remaining})</span>
+                            )}
+                          </span>
+                          {soldOut && <span className="titem-soldout">完売</span>}
+                          {inCart > 0 && <span className="titem-qty">×{inCart}</span>}
+                          <span className="titem-price">{priceLabel}</span>
+                        </Button>
+                      );
+                    }
+                    const item = entry.item;
                     const remaining = remainingStock(item, agg, eventData.items);
                     const soldOut = remaining !== null && remaining <= 0;
                     const inCart = cart[item.id] ?? 0;
@@ -4905,7 +5128,17 @@ export default function App() {
               </Box>
             </Box>
           </Box>
-          {!confirmOpen && qtyScreenNode}
+          {!confirmOpen && variationGroup !== null && (
+            <VariationSelectScreen
+              group={variationGroup}
+              items={eventData.items.filter((i) => !i.archived && itemVariation(i)?.group === variationGroup)}
+              cart={cart}
+              remainingOf={(item) => remainingStock(item, agg, eventData.items)}
+              onClose={() => setVariationGroup(null)}
+              onSelect={(item) => { setVariationGroup(null); setQtyTargetId(item.id); }}
+            />
+          )}
+          {!confirmOpen && variationGroup === null && qtyScreenNode}
           </>
         )}
 

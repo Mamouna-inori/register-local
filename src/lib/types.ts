@@ -153,6 +153,17 @@ export interface Item {
    * recipient=登録者で記録する。
    */
   discountItemIds?: string[];
+  /**
+   * バリエーション（2026-12-29）。同一グループの品目をレジ画面で1項目に
+   * 集約し、専用選択画面で軸1（営業所等）×軸2（色等）の組み合わせを選ぶ。
+   * 売上・在庫・配分は従来通り個別品目単位。グループ名が空なら通常品目。
+   * 軸2が空の品目は単一バリエーション（色なし等）として扱う。
+   */
+  variationGroup?: string;
+  variationAxis1Name?: string;
+  variationAxis1?: string;
+  variationAxis2Name?: string;
+  variationAxis2?: string;
   /** セットの構成品（単品では未設定） */
   components?: ItemComponent[];
   archived?: boolean;
@@ -234,8 +245,15 @@ export function normalizeItem(item: Item): Item {
   const recipients = normalizeRecipients(
     (item as { recipients?: unknown }).recipients,
   );
+  const vstr = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+  const variationGroup = isDiscount ? undefined : vstr(item.variationGroup);
   return {
     ...item,
+    variationGroup,
+    variationAxis1Name: variationGroup ? vstr(item.variationAxis1Name) : undefined,
+    variationAxis1: variationGroup ? vstr(item.variationAxis1) : undefined,
+    variationAxis2Name: variationGroup ? vstr(item.variationAxis2Name) : undefined,
+    variationAxis2: variationGroup ? vstr(item.variationAxis2) : undefined,
     recipient: recipients[0] ?? item.recipient,
     ...(recipients.length > 0 ? { recipients } : { recipients: undefined }),
     stock: typeof stock === 'number' && Number.isFinite(stock) ? stock : null,
@@ -249,6 +267,66 @@ export function normalizeItem(item: Item): Item {
         ? { kind: 'set' as const, components, discountItemIds: undefined }
         : { kind: undefined, components: undefined, discountItemIds: undefined }),
   };
+}
+
+/** バリエーション情報（グループ名が無ければ null） */
+export interface VariationInfo {
+  group: string;
+  axis1Name: string;
+  axis1: string;
+  axis2Name: string;
+  axis2: string;
+}
+
+export function itemVariation(item: Item): VariationInfo | null {
+  const group = item.variationGroup?.trim();
+  if (!group || isDiscountItem(item)) return null;
+  return {
+    group,
+    axis1Name: item.variationAxis1Name?.trim() || '種類',
+    axis1: item.variationAxis1?.trim() ?? '',
+    axis2Name: item.variationAxis2Name?.trim() || '色・種類',
+    axis2: item.variationAxis2?.trim() ?? '',
+  };
+}
+
+export type RegisterEntry =
+  | { kind: 'item'; item: Item }
+  | { kind: 'group'; group: string; items: Item[] };
+
+/** レジ画面の表示単位。同一バリエーショングループは初出位置で1項目に集約する */
+export function registerEntries(items: Item[]): RegisterEntry[] {
+  const out: RegisterEntry[] = [];
+  const groups = new Map<string, Item[]>();
+  for (const item of items) {
+    const v = itemVariation(item);
+    if (!v) { out.push({ kind: 'item', item }); continue; }
+    const existing = groups.get(v.group);
+    if (existing) { existing.push(item); continue; }
+    const list = [item];
+    groups.set(v.group, list);
+    out.push({ kind: 'group', group: v.group, items: list });
+  }
+  return out;
+}
+
+/** グループ内の軸値一覧（初出順。空値は含めない） */
+export function variationAxisValues(items: Item[], axis: 1 | 2): string[] {
+  const out: string[] = [];
+  for (const item of items) {
+    const v = itemVariation(item);
+    const value = axis === 1 ? v?.axis1 : v?.axis2;
+    if (value && !out.includes(value)) out.push(value);
+  }
+  return out;
+}
+
+/** 軸1×軸2の組み合わせに対応する品目（存在しなければ null） */
+export function findVariationItem(items: Item[], axis1: string, axis2: string): Item | null {
+  return items.find((item) => {
+    const v = itemVariation(item);
+    return v !== null && v.axis1 === axis1 && v.axis2 === axis2;
+  }) ?? null;
 }
 
 /** セット販売時の構成品スナップショット（在庫消費と按分の根拠） */
