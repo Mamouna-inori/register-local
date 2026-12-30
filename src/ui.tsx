@@ -698,6 +698,8 @@ export function AmountKeypad(
     onChange: (value: number) => void;
     onConfirm?: () => void;
     confirmDisabled?: boolean;
+    /** 値欄脇に−／＋増減ボタンを出す（数量設定用。表示は値欄1箇所） */
+    onStep?: (delta: number) => void;
   },
 ) {
   const settingConfirm = useContext(SettingConfirmContext);
@@ -714,11 +716,34 @@ export function AmountKeypad(
   };
   return (
     <div className="tkeypad">
-      <div className="tkeypad-panel">
+      <div className={props.onStep ? 'tkeypad-panel tkeypad-panel-step' : 'tkeypad-panel'}>
         <span className="tkeypad-label">{props.label}</span>
+        {props.onStep && <span className="tkeypad-step-spacer" />}
+        {props.onStep && (
+          <IconButton
+            size="small"
+            className="tkeypad-step"
+            aria-label={`${props.label}を1${props.unit ?? ''}減らす`}
+            disabled={props.disabled || props.value <= 0}
+            onClick={() => { freshRef.current = false; props.onStep?.(-1); }}
+          >
+            <RemoveIcon />
+          </IconButton>
+        )}
         <span className="tkeypad-value" aria-label={`${props.label} ${props.value}${props.unit ?? '円'}`}>
           {props.formatValue ? props.formatValue(props.value) : fwDigits(props.value.toLocaleString())}{props.unit ?? '円'}
         </span>
+        {props.onStep && (
+          <IconButton
+            size="small"
+            className="tkeypad-step"
+            aria-label={`${props.label}を1${props.unit ?? ''}増やす`}
+            disabled={props.disabled}
+            onClick={() => { freshRef.current = false; props.onStep?.(1); }}
+          >
+            <AddIcon />
+          </IconButton>
+        )}
       </div>
       <TenKey
         disabled={props.disabled}

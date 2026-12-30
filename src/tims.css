@@ -1336,24 +1336,56 @@ table.tsummary-compact th,table.tsummary-compact td{height:24px;padding:1px 6px;
 .tsetting-value-text{white-space:nowrap;font-size:15px}
 .tsetting-stock-ctrl .tsetting-unlimited,.tsetting-stock-ctrl .tsetting-free{font-size:13px;padding:2px 4px;letter-spacing:-0.5px}
 
-
-/* 高さ予算: 表は縮めず、テンキーが残り高さに収まる（2026-12-30）。
-   数量設定で小計行が表wrapの圧縮で切れスクロールバーが出ていた。
-   案内設定表・値引き・Square額等の同種画面も同じ扱いにする。 */
+/* 高さ予算（2026-12-30 Ogawa指摘で方針変更）:
+   テンキーを残り高さへ圧縮しない。キー比率はC02AA_Tの55:48を常に保ち、
+   数量設定は表側の数量行を消して高さを確保する（数量表示は値欄1箇所）。
+   表もflex圧縮で縮めず、小計行まで見切れさせない。 */
 .ttable-wrap,.tsetting-table-wrap{flex-shrink:0}
 .tqty-layout>.ttable-wrap{overflow:hidden}
-.tkeypad{min-height:0}
-.tqty-layout>.tkeypad,.tdiscount-layout>.tkeypad,
-.tsetting-screen-body>.tkeypad,.tprice-keypad-body>.tkeypad{
-  flex:1 1 0;min-height:0;
-}
-.ttenkey{
-  flex:1 1 auto;min-height:0;max-height:330px;
-  grid-template-rows:repeat(4,minmax(0,1fr));
-}
-.tdkey{aspect-ratio:auto;height:100%;min-height:0}
+.tkeypad{flex-shrink:0}
+.ttenkey{flex-shrink:0}
+.tdkey{aspect-ratio:55/48;height:auto;min-height:0}
 .tkeypad-panel{flex-shrink:0}
+.tkeypad-panel-step{gap:6px}
+.tkeypad-step-spacer{flex:1}
+.tkeypad-step{width:44px;min-width:44px;height:40px;min-height:40px;flex-shrink:0}
+.tkeypad-panel-step .tkeypad-value{min-width:84px;margin-left:0}
+
 @media (max-height:760px){
   .tkeypad-panel{min-height:44px;padding-top:4px;padding-bottom:4px}
   .tqty-alert-slot{min-height:24px}
+}
+
+/* PC幅は表とテンキーを左右に置き、通常サイズのまま高さを収める。
+   数量設定・値引き入力・Square額入力・金額入力（出金/調整/受け渡し）共通。 */
+@media (min-width:900px){
+  .tqty-layout{
+    display:grid;grid-template-columns:minmax(0,1fr) 340px;
+    grid-template-rows:auto auto;align-content:start;column-gap:16px;
+  }
+  .tqty-layout>.ttable-wrap{grid-column:1;grid-row:1;margin-bottom:0;align-self:start}
+  .tqty-layout>.tqty-alert-slot{grid-column:1;grid-row:2;align-self:start}
+  .tqty-layout>.tkeypad{grid-column:2;grid-row:1/span 2;align-self:start;width:340px;max-width:340px;margin:0}
+  .tdiscount-layout{
+    display:grid;grid-template-columns:minmax(0,1fr) 300px;
+    align-content:start;column-gap:16px;
+  }
+  .tdiscount-layout>.ttable-wrap,.tdiscount-layout>.tsetting-table-wrap{grid-column:1;grid-row:1;align-self:start}
+  .tdiscount-layout>.ttenkey{grid-column:2;grid-row:1;align-self:start;margin-top:0}
+  .tform-stack:has(>.tkeypad)>.tsetting-table-wrap-wide{grid-column:1}
+  .tform-stack:has(>.tkeypad)>.tkeypad{grid-column:2;grid-row:1;align-self:start}
+}
+/* 低い画面ではキー比率55:48を保ったまま幅だけ落として収める（圧縮変形はしない） */
+@media (max-height:760px) and (max-width:899px){
+  .ttenkey{width:min(58vw,200px)}
+}
+@media (max-height:760px) and (min-width:600px) and (max-width:899px){
+  .ttenkey{width:220px}
+}
+
+@media (min-width:900px){
+  .tpassword-layout{display:grid;grid-template-columns:minmax(0,1fr) 340px;grid-template-rows:auto auto;align-content:start;column-gap:16px}
+  .tpassword-layout>.ttable-wrap{grid-column:1;grid-row:1;align-self:start}
+  .tpassword-layout>.tkeypad{grid-column:2;grid-row:1/span 2;align-self:start;width:340px;max-width:340px;margin:0}
+  .tpassword-layout>.tpassword-error-slot{grid-column:1;grid-row:2;align-self:start}
 }

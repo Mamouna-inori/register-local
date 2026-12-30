@@ -1074,7 +1074,8 @@ interface ChangeResult {
 
 /**
  * 数量設定画面（レジで商品を押すと開く全画面）。
- * 初期値はカート内数量（無ければ1）。−＋増減とテンキー直接入力、
+ * 初期値はカート内数量（無ければ1）。数量表示はテンキー値欄の1箇所のみで、
+ * 値欄脇の−＋増減とテンキー直接入力、
  * 単価×数量の小計表示。在庫上限（セット構成品競合含む）超過は
  * 警告して設定不可。0点で設定するとカートから外れる。
  */
@@ -1124,29 +1125,6 @@ function QuantityScreen(props: {
                 <th>単価</th>
                 <td className="num">{yen(props.item.price)}</td>
               </tr>
-              <tr>
-                <th>数量</th>
-                <td className="ctr">
-                  <span className="tcount-ctrl tqty-ctrl">
-                    <IconButton
-                      size="small"
-                      aria-label="数量を1点減らす"
-                      disabled={qty <= 0}
-                      onClick={() => { freshRef.current = false; setQty((v) => clamp(v - 1)); }}
-                    >
-                      <RemoveIcon />
-                    </IconButton>
-                    <span className="tqty-value" aria-label={`数量 ${qty}点`}>{qty}点</span>
-                    <IconButton
-                      size="small"
-                      aria-label="数量を1点増やす"
-                      onClick={() => { freshRef.current = false; setQty((v) => clamp(v + 1)); }}
-                    >
-                      <AddIcon />
-                    </IconButton>
-                  </span>
-                </td>
-              </tr>
               <tr className="ttotal">
                 <th>小計</th>
                 <td className="num">{yen(props.item.price * qty)}</td>
@@ -1166,6 +1144,7 @@ function QuantityScreen(props: {
           unit="点"
           value={qty}
           onChange={(v) => setQty(clamp(v))}
+          onStep={(d) => { freshRef.current = false; setQty((v) => clamp(v + d)); }}
         />
       </div>
     </SettingScreen>
