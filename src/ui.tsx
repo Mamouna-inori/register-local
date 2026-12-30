@@ -103,9 +103,16 @@ export function registerLeaveGuard(guard: LeaveGuard): () => void {
   };
 }
 export function requestLeave(navigate: () => void): void {
-  const guard = leaveGuards[leaveGuards.length - 1];
-  if (guard && guard(navigate)) return;
-  navigate();
+  // 入れ子の全画面すべてに内側から順に離脱を問い合わせる。
+  // 未変更の画面は閉じて次のガードへ進み、入力途中の画面は
+  // 破棄確認を挟む（破棄を選ぶと残りのガード→遷移先へ進む）。
+  // これで下部帯・初期選択がどの深さの画面からでも必ず効く。
+  const guards = [...leaveGuards].reverse();
+  const step = (i: number): void => {
+    if (i >= guards.length) { navigate(); return; }
+    if (!guards[i](() => step(i + 1))) step(i + 1);
+  };
+  step(0);
 }
 
 /**

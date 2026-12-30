@@ -4955,50 +4955,73 @@ export default function App() {
           : storageWarning
             ? { text: storageWarning, cls: 'tmsg-label tmsg-label-error' }
             : { text: 'ローカル保存', cls: 'tmsg-label' };
-  // 下部帯「メニュー」「レジ」は、モード・イベント・ユーザー選択済みなら
-  // どの画面（ユーザー管理・入力画面・接続切断画面C07CD等）からでも押せる。
-  // 遷移待ち240msは他の遷移系ボタンと同じ。入力途中なら離脱ガードが
-  // 破棄確認を挟む。未選択時は無効（凹み＋エラー音のみ）。
-  // 切断告知は遷移で確認済みとして消す（サーバー方式の自動再接続は
-  // 続け、下部表示の赤ラベルで再接続中を示し続ける）。
+  // 全体ナビゲーション（右上「初期選択」・左下「メニュー」「レジ」）:
+  // 画面がどんな状態でも現在の内容に引きずられず目的画面へ遷移する。
+  // 入力途中は離脱ガードが入力破棄確認C07CBを挟み、破棄を選べば進む。
+  // 会計途中の画面状態は全て閉じる（カート・適用値引きは保持し、
+  // レジへ戻ればそのまま続けられる）。
+  const closeAllSubScreens = () => {
+    clearDisconnectNotice();
+    setCheckoutOpen(false);
+    setConfirmOpen(false);
+    setDiscountSelectOpen(false);
+    setDiscountEditDef(null);
+    setDiscountDefScreen(null);
+    setQtyTargetId(null);
+    setVariationGroup(null);
+    setChangeResult(null);
+    setReserveOpen(false);
+    setWithdrawOpen(false);
+    setAdjustOpen(false);
+    setTransferOpen(false);
+    setSettlementPay(null);
+    setItemScreen(null);
+    setEventScreenOpen(false);
+    setCancelTarget(null);
+    setUserManageOpen(false);
+    setUserNameScreen(null);
+    setModeAddOpen(false);
+    setPeerOrigin(null);
+    setPeerInitialView(undefined);
+  };
   const goBottom = (target: TabId) => {
     requestLeave(() => {
-      clearDisconnectNotice();
-      setCheckoutOpen(false);
-      setConfirmOpen(false);
-      setQtyTargetId(null);
-      setChangeResult(null);
-      setReserveOpen(false);
-      setWithdrawOpen(false);
-      setAdjustOpen(false);
-      setTransferOpen(false);
-      setSettlementPay(null);
-      setItemScreen(null);
-      setEventScreenOpen(false);
-      setCancelTarget(null);
-      setUserManageOpen(false);
-      setUserNameScreen(null);
-      setModeAddOpen(false);
-      setPeerOrigin(null);
+      closeAllSubScreens();
+      if (!setupComplete) {
+        setSetupFromMenu(false);
+        setSetupEventOnly(false);
+        setSetupStep(!mode ? 'mode' : !eventId || !currentEvent ? 'event' : 'user');
+        return;
+      }
       setSetupStep(null);
       setSetupFromMenu(false);
       setSetupEventOnly(false);
       setTab(target);
     });
   };
+  const goInitial = () => {
+    requestLeave(() => {
+      closeAllSubScreens();
+      setSetupFromMenu(setupComplete);
+      setSetupEventOnly(false);
+      setSetupStep('mode');
+    });
+  };
   const renderBottomBand = () => (
     <Box component="footer" aria-label="下部帯" className="tbottom-band">
       <Button
-        className="tbottom-btn"
-        disabled={!setupComplete}
+        className={setupComplete ? 'tbottom-btn' : 'tbottom-btn tbottom-btn-hidden'}
+        aria-hidden={!setupComplete}
+        tabIndex={setupComplete ? undefined : -1}
         aria-current={!effectiveStep && !subScreenOpen && qtyTargetId === null && tab === 'menu' ? 'page' : undefined}
         onClick={() => goBottom('menu')}
       >
         メニュー
       </Button>
       <Button
-        className="tbottom-btn tbottom-btn-register"
-        disabled={!setupComplete}
+        className={setupComplete ? 'tbottom-btn tbottom-btn-register' : 'tbottom-btn tbottom-btn-register tbottom-btn-hidden'}
+        aria-hidden={!setupComplete}
+        tabIndex={setupComplete ? undefined : -1}
         aria-current={!effectiveStep && !subScreenOpen && qtyTargetId === null && tab === 'register' ? 'page' : undefined}
         onClick={() => goBottom('register')}
       >
@@ -6235,12 +6258,7 @@ export default function App() {
             <Button
               className="tinitial-btn"
               aria-label="初期選択（モード選択）"
-              disabled={subScreenOpen || qtyTargetId !== null || effectiveStep === 'mode'}
-              onClick={() => {
-                setSetupFromMenu(setupComplete);
-                setSetupEventOnly(false);
-                setSetupStep('mode');
-              }}
+              onClick={goInitial}
             >
               <span>初期</span><span>選択</span>
             </Button>

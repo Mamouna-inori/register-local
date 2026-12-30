@@ -196,6 +196,8 @@ input,select,textarea{font-family:var(--font);font-size:16px}
 }
 .tbottom-btn{width:62px;min-height:64px;padding:4px 1px;flex-shrink:0;font-size:14px;white-space:nowrap}
 .tbottom-btn-register{width:44px;font-size:16px}
+/* 未ログイン時はメニュー/レジを非表示（レイアウトは維持） */
+.tbottom-btn-hidden{visibility:hidden}
 .tbottom-small{width:28px;min-height:64px;padding:4px 1px;flex-shrink:0}
 .tbottom-toggle{
   width:40px;min-height:64px;padding:4px 1px;flex-shrink:0;
@@ -1333,3 +1335,25 @@ table.tsummary-compact th,table.tsummary-compact td{height:24px;padding:1px 6px;
 }
 .tsetting-value-text{white-space:nowrap;font-size:15px}
 .tsetting-stock-ctrl .tsetting-unlimited,.tsetting-stock-ctrl .tsetting-free{font-size:13px;padding:2px 4px;letter-spacing:-0.5px}
+
+
+/* 高さ予算: 表は縮めず、テンキーが残り高さに収まる（2026-12-30）。
+   数量設定で小計行が表wrapの圧縮で切れスクロールバーが出ていた。
+   案内設定表・値引き・Square額等の同種画面も同じ扱いにする。 */
+.ttable-wrap,.tsetting-table-wrap{flex-shrink:0}
+.tqty-layout>.ttable-wrap{overflow:hidden}
+.tkeypad{min-height:0}
+.tqty-layout>.tkeypad,.tdiscount-layout>.tkeypad,
+.tsetting-screen-body>.tkeypad,.tprice-keypad-body>.tkeypad{
+  flex:1 1 0;min-height:0;
+}
+.ttenkey{
+  flex:1 1 auto;min-height:0;max-height:330px;
+  grid-template-rows:repeat(4,minmax(0,1fr));
+}
+.tdkey{aspect-ratio:auto;height:100%;min-height:0}
+.tkeypad-panel{flex-shrink:0}
+@media (max-height:760px){
+  .tkeypad-panel{min-height:44px;padding-top:4px;padding-bottom:4px}
+  .tqty-alert-slot{min-height:24px}
+}
