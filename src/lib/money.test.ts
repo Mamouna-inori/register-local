@@ -180,24 +180,84 @@ describe('settleAllocation', () => {
   });
 });
 
-describe('精算配分の2000円札バランス', () => {
-  it('1000円札で作れる先行ユーザーは2000円札を避ける', () => {
-    // A=4000: 1000x4で作れるので2000円札を使わない。Bは残り2000x2
+describe('精算配分の金種公平化', () => {
+  it('受取額の大きい人に高額金種が寄る（Ogawa具体例）', () => {
+    // 早い人A=3万円に1万円札3枚、遅い人B=5万円に1000円札50枚、にはならない
+    const drawer = { '10000': 3, '1000': 50 };
+    const result = settleAllocation({ A: 30000, B: 50000 }, drawer);
+    expect(result.exact).toBe(true);
+    expect(result.allocatedAmount).toEqual({ A: 30000, B: 50000 });
+    // Bの方が受取額が大きいので1万円札もBが多く持つ（A=1枚、B=2枚）
+    expect(result.allocation.A['10000']).toBe(1);
+    expect(result.allocation.B['10000']).toBe(2);
+    expect(result.allocation.A['1000']).toBe(20);
+    expect(result.allocation.B['1000']).toBe(30);
+  });
+
+  it('同額なら金種構成も同等になる', () => {
+    const drawer = { '10000': 2, '5000': 2, '1000': 10, '500': 4, '100': 20 };
+    const result = settleAllocation({ A: 22000, B: 22000 }, drawer);
+    expect(result.exact).toBe(true);
+    for (const d of ['10000', '5000', '1000', '500', '100']) {
+      const a = result.allocation.A[d] || 0;
+      const b = result.allocation.B[d] || 0;
+      expect(Math.abs(a - b)).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it('2000円札も特定ユーザーへ集中しない', () => {
+    // 同額2人: 2000円札2枚と1000円札4枚を1枚+2枚ずつに均す
     const drawer = { '2000': 2, '1000': 4 };
     const result = settleAllocation({ A: 4000, B: 4000 }, drawer);
     expect(result.exact).toBe(true);
-    expect(result.allocation.A['2000'] || 0).toBe(0);
-    expect(result.allocation.A['1000']).toBe(4);
-    expect(result.allocation.B['2000']).toBe(2);
+    expect(result.allocation.A['2000']).toBe(1);
+    expect(result.allocation.B['2000']).toBe(1);
+    expect(result.allocation.A['1000']).toBe(2);
+    expect(result.allocation.B['1000']).toBe(2);
   });
 
-  it('硬貨大量使用になる場合は先行ユーザーも2000円札を受け取り、最後へ集中しない', () => {
-    // A=2000: 100円x20（コスト20）より2000円札1枚（コスト3）
+  it('分けられない金種はどちらか一方へ（合計と在庫は正確）', () => {
+    // 2000円札1枚と100円20枚は均しようがない。合計一致と在庫超過なしを確認
     const drawer = { '2000': 1, '100': 20 };
     const result = settleAllocation({ A: 2000, B: 2000 }, drawer);
     expect(result.exact).toBe(true);
-    expect(result.allocation.A['2000']).toBe(1);
-    expect(result.allocation.B['100']).toBe(20);
+    expect(result.allocatedAmount).toEqual({ A: 2000, B: 2000 });
+    expect((result.allocation.A['2000'] || 0) + (result.allocation.B['2000'] || 0)).toBe(1);
+    expect((result.allocation.A['100'] || 0) + (result.allocation.B['100'] || 0)).toBe(20);
+  });
+
+  it('複数ユーザーでも高額金種が作成順に偏らない', () => {
+    const drawer = { '10000': 6, '5000': 4, '1000': 30, '500': 10, '100': 50 };
+    const total = countsTotal(drawer); // 60000+20000+30000+5000+5000=120000
+    const result = settleAllocation(
+      { A: 30000, B: 30000, C: 30000, D: total - 90000 },
+      drawer,
+    );
+    expect(result.exact).toBe(true);
+    // 全員同額なので1万円札は各1〜2枚（先行者への集中なし）
+    for (const u of ['A', 'B', 'C', 'D']) {
+      expect(result.allocation[u]['10000'] || 0).toBeGreaterThanOrEqual(1);
+      expect(result.allocation[u]['10000'] || 0).toBeLessThanOrEqual(2);
+      expect(result.allocatedAmount[u]).toBe(30000);
+    }
+    // 金種総数はレジ金と一致（在庫超過なし）
+    for (const d of DENOMINATIONS) {
+      const sum = ['A', 'B', 'C', 'D'].reduce(
+        (s, u) => s + (result.allocation[u][String(d)] || 0),
+        0,
+      );
+      expect(sum).toBe(drawer[String(d) as keyof typeof drawer] || 0);
+    }
+  });
+
+  it('受取額比に応じた構成になる（大きい人ほど高額金種が多い）', () => {
+    const drawer = { '10000': 8, '1000': 40 };
+    const result = settleAllocation({ A: 20000, B: 100000 }, drawer);
+    expect(result.exact).toBe(true);
+    // 理想はA:1万円札1.33枚、B:6.67枚。Bが大半を持つ
+    expect(result.allocation.B['10000'] || 0).toBeGreaterThanOrEqual(6);
+    expect(result.allocation.A['10000'] || 0).toBeLessThanOrEqual(2);
+    expect(result.allocatedAmount).toEqual({ A: 20000, B: 100000 });
   });
 });
 

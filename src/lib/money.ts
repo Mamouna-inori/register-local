@@ -274,10 +274,142 @@ function candidateSums(avail: Counts, target: number, limit: number): number[] {
 }
 
 /**
+ * 精算配分の金種構成をユーザー間で公平に均す（2027-01-01 Ogawa指摘）。
+ * 順番にコスト最小で取り出すと、作成順の早いユーザーに高額金種が偏り、
+ * 遅いユーザーは小額金種ばかりになる（例: 3万円の早い人に1万円札3枚、
+ * 5万円の遅い人に1000円札50枚）。
+ * 各金種について「受取額比で按分した理想枚数」からの乖離をスコアとし、
+ * ユーザー間で等額の金種交換（高額1枚 ⇔ 小額の束など）を繰り返して
+ * スコアを下げる。交換は等額なので各ユーザーの受取額と金種総数は変わらない。
+ * 受取額の大きい人ほど高額金種も多く受け取る構成になる。
+ */
+/**
+ * avail からちょうど value 円の束を貪欲に作る（公平化の交換用、高速版）。
+ * 2000円札以外の金種は割り切れる体系なので、2000円札の使用枚数を
+ * 変えて貪欲に作れば解があれば見つかる。コスト最小のものを返す。
+ */
+function subsetGreedy(value: number, avail: Counts): Counts | null {
+  if (value === 0) return emptyCounts();
+  if (countsTotal(avail) < value) return null;
+  const maxLow = Math.min(
+    Math.max(avail[String(LOWEST_PRIORITY_DENOM)] || 0, 0),
+    Math.floor(value / LOWEST_PRIORITY_DENOM),
+  );
+  const withoutLow: Counts = { ...avail, [String(LOWEST_PRIORITY_DENOM)]: 0 };
+  let best: Counts | null = null;
+  for (let low = 0; low <= maxLow; low++) {
+    const rest = value - low * LOWEST_PRIORITY_DENOM;
+    const result = greedyPartial(rest, withoutLow, PROPOSAL_ORDER);
+    if (countsTotal(result) !== rest) continue;
+    result[String(LOWEST_PRIORITY_DENOM)] = low;
+    if (!best || proposalCost(result) < proposalCost(best)) best = result;
+  }
+  return best;
+}
+
+function rebalanceFairly(
+  users: string[],
+  allocation: Record<string, Counts>,
+  amounts: Record<string, number>,
+  drawer: Counts,
+): void {
+  if (users.length < 2) return;
+  const totalAmount = users.reduce((sum, u) => sum + Math.max(amounts[u], 0), 0);
+  if (totalAmount <= 0) return;
+  // 高速化のため枚数・理想枚数を配列で持つ
+  const rows = users.map((u) => DENOMINATIONS.map((d) => allocation[u][String(d)] || 0));
+  const totals = DENOMINATIONS.map((d) => drawer[String(d)] || 0);
+  const ideals = users.map((u) =>
+    DENOMINATIONS.map((d) => ((drawer[String(d)] || 0) * Math.max(amounts[u], 0)) / totalAmount),
+  );
+  const scoreOf = (): number => {
+    let score = 0;
+    for (let di = 0; di < DENOMINATIONS.length; di++) {
+      if (totals[di] === 0) continue;
+      for (let ui = 0; ui < users.length; ui++) {
+        const diff = rows[ui][di] - ideals[ui][di];
+        score += (diff * diff) / totals[di];
+      }
+    }
+    return score;
+  };
+  const applySwap = (
+    gi: number,
+    ri: number,
+    di: number,
+    count: number,
+    subset: number[],
+    sign: 1 | -1,
+  ) => {
+    rows[gi][di] -= sign * count;
+    rows[ri][di] += sign * count;
+    for (let si = 0; si < DENOMINATIONS.length; si++) {
+      if (subset[si] === 0) continue;
+      rows[ri][si] -= sign * subset[si];
+      rows[gi][si] += sign * subset[si];
+    }
+  };
+
+  // パスごとに改善する交換をその場で適用していく（スコアは単調減少）
+  for (let pass = 0; pass < 50; pass++) {
+    let changed = false;
+    for (let gi = 0; gi < users.length; gi++) {
+      for (let ri = 0; ri < users.length; ri++) {
+        if (gi === ri) continue;
+        for (let di = 0; di < DENOMINATIONS.length; di++) {
+          const d = DENOMINATIONS[di];
+          const giverCount = rows[gi][di];
+          // 渡す側が理想より多く持ち、受け取る側が理想より少ない金種だけ対象
+          if (giverCount - ideals[gi][di] <= 0.4) continue;
+          if (ideals[ri][di] - rows[ri][di] <= 0.4) continue;
+          const receiverAvail = emptyCounts();
+          DENOMINATIONS.forEach((sd, si) => {
+            receiverAvail[String(sd)] = si === di ? 0 : rows[ri][si];
+          });
+          const excess = Math.round(giverCount - ideals[gi][di]);
+          const deficit = Math.round(ideals[ri][di] - rows[ri][di]);
+          const kCandidates = [
+            ...new Set(
+              [1, 2, 3, 5, 10, 20, excess, deficit, Math.min(excess, deficit)].filter(
+                (k) => k >= 1 && k <= giverCount,
+              ),
+            ),
+          ];
+          const currentScore = scoreOf();
+          let best: { count: number; subset: number[]; score: number } | null = null;
+          for (const k of kCandidates) {
+            const subsetCounts = subsetGreedy(k * d, receiverAvail);
+            if (!subsetCounts) continue;
+            const subset = DENOMINATIONS.map((sd) => subsetCounts[String(sd)] || 0);
+            applySwap(gi, ri, di, k, subset, 1);
+            const score = scoreOf();
+            applySwap(gi, ri, di, k, subset, -1);
+            if (score < currentScore - 1e-9 && (!best || score < best.score)) {
+              best = { count: k, subset, score };
+            }
+          }
+          if (best) {
+            applySwap(gi, ri, di, best.count, best.subset, 1);
+            changed = true;
+          }
+        }
+      }
+    }
+    if (!changed) break;
+  }
+  users.forEach((u, ui) => {
+    DENOMINATIONS.forEach((d, di) => {
+      allocation[u][String(d)] = rows[ui][di];
+    });
+  });
+}
+
+/**
  * レジ内通貨を各ユーザーの配分額に合わせて割り当てる。
  * ユーザー順に「作れる金額の候補」を分枝探索し、偏差合計最小の割り当てを選ぶ。
  * 最後のユーザーは残り全部を受け取る。目標が負のユーザーは 0 として扱い、
  * 不足分は後渡し（transfers）に現れる。
+ * 金額が決まった後は rebalanceFairly で金種構成を公平に均す。
  */
 export function settleAllocation(
   targets: Record<string, number>,
@@ -351,6 +483,8 @@ export function settleAllocation(
     allocatedAmount[user] = countsTotal(allocation[user]);
     deviation[user] = allocatedAmount[user] - targets[user];
   }
+  // 金種構成の公平化（受取額は等額交換のみで不変）
+  rebalanceFairly(users, allocation, allocatedAmount, avail0);
 
   // 後渡し: 多く受け取った人 -> 少なく受け取った人
   const transfers: { from: string; to: string; amount: number }[] = [];
